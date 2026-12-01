@@ -34,6 +34,7 @@ static void Usage()
           stream <host> <port> [code]       connect to real/fake receiver
           capture-once [out.bgra]           DXGI grab → 2880x1620 (smoke)
           monitors                          list DXGI outputs and the one AFTERSCREEN_OUTPUT selects
+          gpu-path                          diagnose capture↔encode adapter match + GPU picture
           encode-smoke                      list GPUs + try MF H.264 once
           dxgi-prove                        Phase A: FORCE_DXGI + texture-sample prove (does not touch live App)
         """);
@@ -53,11 +54,14 @@ return args[0] switch
     "capture-once" => RunCaptureOnce(args),
     "encode-smoke" => RunEncodeSmoke(),
     "monitors" => RunMonitors(),
+    "gpu-path" => RunGpuPath(),
     "bc7-bench" => RunBc7Bench(args.Length > 1 && int.TryParse(args[1], out var bw) ? bw : 3840, args.Length > 2 && int.TryParse(args[2], out var bh) ? bh : 2160),
     "enc-capacity" => RunEncCapacity(),
     "discover" => await RunDiscover(),
     "idr-probe" => RunIdrProbe(args.Length > 1 && int.TryParse(args[1], out var iv) ? iv : 1),
     "dxgi-prove" => RunDxgiProve(),
+    "decode-check" => Afterscreen.Sender.Encode.DecodeCheck.Run(),
+    "replay-check" => args.Length > 1 ? Afterscreen.Sender.Encode.ReplayCheck.Run(args[1]) : FailUsage(),
     _ => FailUsage(),
 };
 
@@ -382,7 +386,73 @@ static int RunMonitors()
     for (var i = 0; i < outputs.Count; i++)
         Console.WriteLine($"  [{i}] {(ReferenceEquals(outputs[i], selected) ? "*" : " ")} {outputs[i]}");
     Console.WriteLine(selected is null ? "selected: NONE" : $"selected: {selected}");
+    var legacy = Afterscreen.Sender.Encode.GpuAdapters.Prefer();
+    var matched = Afterscreen.Sender.Encode.GpuAdapters.PreferForCapture(spec);
+    Console.WriteLine($"encode Prefer (Intel-first): {legacy?.Description}");
+    Console.WriteLine($"encode PreferForCapture:     {matched?.Description}");
+    if (selected is not null && matched is not null)
+    {
+        var ok = selected.AdapterLuid == matched.AdapterLuid;
+        Console.WriteLine(ok
+            ? "aligned: capture+encode same adapter (GPU path possible when stream size == monitor)"
+            : "MISMATCH: capture and encode adapters differ — GPU picture will fall back to CPU");
+    }
     return selected is null ? 1 : 0;
+}
+
+/// <summary>Open capture on PreferForCapture device; report whether HasGpuFrame is live.</summary>
+static int RunGpuPath()
+{
+    var spec = Environment.GetEnvironmentVariable("AFTERSCREEN_OUTPUT");
+    var outputs = Afterscreen.Sender.Capture.DxgiCapture.ListOutputs();
+    var selected = Afterscreen.Sender.Capture.DxgiCapture.SelectOutput(outputs, spec);
+    if (selected is null)
+    {
+        Console.WriteLine("no capture output");
+        return 1;
+    }
+    var legacy = Afterscreen.Sender.Encode.GpuAdapters.Prefer();
+    var matched = Afterscreen.Sender.Encode.GpuAdapters.PreferForCapture(spec);
+    Console.WriteLine($"monitor: {selected}");
+    Console.WriteLine($"Prefer (legacy): {legacy?.Description}");
+    Console.WriteLine($"PreferForCapture: {matched?.Description}");
+
+    static bool Probe(string label, Afterscreen.Sender.Encode.GpuAdapterInfo? adapter, Afterscreen.Sender.Capture.DxgiCapture.OutputInfo sel)
+    {
+        if (adapter is null)
+        {
+            Console.WriteLine($"[{label}] no adapter");
+            return false;
+        }
+        using var d3d = Afterscreen.Sender.Encode.D3dEncodeDevice.TryCreate(adapter);
+        if (d3d is null)
+        {
+            Console.WriteLine($"[{label}] D3dEncodeDevice.TryCreate failed on '{adapter.Description}'");
+            return false;
+        }
+        using var cap = new Afterscreen.Sender.Capture.DxgiCapture(sel.Width, sel.Height, d3d);
+        try
+        {
+            cap.Start();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[{label}] capture Start failed: {ex.Message}");
+            return false;
+        }
+        var ok = cap.HasGpuFrame;
+        Console.WriteLine($"[{label}] HasGpuFrame={ok} stream={sel.Width}x{sel.Height} device='{adapter.Description}'");
+        return ok;
+    }
+
+    var legacyOk = Probe("legacy-Prefer", legacy, selected);
+    var matchedOk = Probe("PreferForCapture", matched, selected);
+    Console.WriteLine(matchedOk
+        ? "OK: PreferForCapture enables the GPU picture path for this monitor"
+        : "FAIL: PreferForCapture still has no GPU picture (size/adapter/GPU=0)");
+    if (!legacyOk && matchedOk)
+        Console.WriteLine("regression fixed: Intel-first Prefer was the mismatch");
+    return matchedOk ? 0 : 2;
 }
 
 static async Task<int> RunDiscover()
@@ -511,14 +581,16 @@ static int RunEncodeSmoke()
     Console.WriteLine("GPU adapters:");
     foreach (var a in Afterscreen.Sender.Encode.GpuAdapters.List())
         Console.WriteLine($"  {(a.IsHardware ? "HW" : "SW")} ven={a.VendorId:X4} {a.Description}");
-    var prefer = Afterscreen.Sender.Encode.GpuAdapters.Prefer();
-    Console.WriteLine($"prefer: {prefer?.Description}");
+    var prefer = Afterscreen.Sender.Encode.GpuAdapters.PreferForCapture();
+    Console.WriteLine($"PreferForCapture: {prefer?.Description}");
 
+    var hevc = string.Equals(Environment.GetEnvironmentVariable("AFTERSCREEN_CODEC"), "hevc", StringComparison.OrdinalIgnoreCase);
     var layer = new Afterscreen.Protocol.VideoLayer
     {
-        Codec = Afterscreen.Protocol.VideoCodec.h264,
+        Codec = hevc ? Afterscreen.Protocol.VideoCodec.hevc : Afterscreen.Protocol.VideoCodec.h264,
         Pixels = new Afterscreen.Protocol.PixelSize(1280, 720),
         Bitrate = 8_000_000,
+        TenBit = hevc && Environment.GetEnvironmentVariable("AFTERSCREEN_TENBIT") != "0",
     };
     using var d3d = Afterscreen.Sender.Encode.D3dEncodeDevice.TryCreate(prefer);
     Console.WriteLine(d3d is null ? "d3d: unavailable" : $"d3d: OK {d3d.Adapter.Description}");
@@ -553,6 +625,9 @@ static int RunEncodeSmoke()
         return 1;
     }
     Console.WriteLine($"first key={frame.Keyframe} avcc={frame.Avcc.Length} sets={frame.ParameterSets?.Length ?? 0}");
+    if (frame.ParameterSets is { } dumpSets)
+        foreach (var ps in dumpSets)
+            Console.WriteLine($"  set type={(hevc ? (ps[0] >> 1) & 0x3F : ps[0] & 0x1F)} {Convert.ToHexString(ps)}");
     Console.WriteLine($"produced {produced}/60 in {sw.ElapsedMilliseconds}ms (~{produced * 1000.0 / Math.Max(1, sw.ElapsedMilliseconds):F1} fps)");
     return 0;
 }
