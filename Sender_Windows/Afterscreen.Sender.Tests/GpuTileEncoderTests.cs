@@ -223,6 +223,95 @@ public class GpuTileEncoderTests
         Assert.Equal(0, rig.Encoder.LossyTiles);
     }
 
+    /// <summary>Smooth white-blue sky with a white cloud: BC7 must reproduce it within a level or two (no visible tile boxes).</summary>
+    [Fact]
+    public void SmoothSky_Bc7ErrorIsSmall()
+    {
+        const int w = 256, h = 192;
+        using var rig = new Rig(w, h);
+        var sky = new byte[w * h * 4];
+        for (var y = 0; y < h; y++)
+            for (var x = 0; x < w; x++)
+            {
+                var i = (y * w + x) * 4;
+                var t = y / (double)(h - 1);
+                var (r, g, b) = (250 - 45 * t, 252 - 27 * t, 255 - 5 * t);
+                var dx = (x - 120) / 70.0; var dy = (y - 80) / 28.0;
+                if (dx * dx + dy * dy < 1) (r, g, b) = (255, 255, 255);
+                sky[i] = (byte)Math.Round(b); sky[i + 1] = (byte)Math.Round(g); sky[i + 2] = (byte)Math.Round(r); sky[i + 3] = 255;
+            }
+        rig.Frame.Upload(rig.Device.Context, sky);
+        var f = rig.Encoder.Encode(rig.Frame, forceAll: true, dirty: null, now: 1.0);
+        Assert.NotNull(f);
+        var (rgb, set, _, _, _) = Decode(f!, rig.G);
+        int max = 0, over1 = 0, over2 = 0, n = 0; double sum = 0;
+        int[] chMax = new int[3];
+        for (var i = 0; i < w * h; i++)
+        {
+            if (!set[i]) continue;
+            for (var c = 0; c < 3; c++)
+            {
+                var d = Math.Abs(rgb[i * 3 + c] - sky[i * 4 + (2 - c)]);
+                max = Math.Max(max, d); chMax[c] = Math.Max(chMax[c], d); sum += d; n++;
+                if (d > 1) over1++; if (d > 2) over2++;
+            }
+        }
+        _out.WriteLine($"sky BC7: max err {max} (R{chMax[0]} G{chMax[1]} B{chMax[2]}), mean {sum / n:0.000}, >1: {100.0 * over1 / n:0.0}%, >2: {100.0 * over2 / n:0.0}%");
+        Assert.True(max <= 3, $"BC7 max error {max} on a smooth sky");
+    }
+
+    /// <summary>
+    /// A moving tile of neutral light grey goes by BC1. Rounding each channel to 565 alone gives a green cast
+    /// (242 → 239,243,239); the encoder must keep neutral greys neutral and close.
+    /// </summary>
+    [Theory]
+    [InlineData(242)]
+    [InlineData(235)]
+    [InlineData(225)]
+    [InlineData(200)]
+    public void MovingFlatGreyTile_Bc1StaysNeutral(int grey)
+    {
+        const int w = 256, h = 192;
+        using var rig = new Rig(w, h);
+        var flat = new byte[w * h * 4];
+        for (var i = 0; i < flat.Length; i += 4) { flat[i] = flat[i + 1] = flat[i + 2] = (byte)grey; flat[i + 3] = 255; }
+        rig.Encoder.Motion = TileMotion.Bc1;
+        rig.Encoder.Bc7MotionLimit = 0;
+        rig.Frame.Upload(rig.Device.Context, flat);
+        rig.Encoder.Encode(rig.Frame, forceAll: true, dirty: null, now: 1.0);          // first frame: everything BC7
+        var area = new Rectangle(64, 64, 64, 64);
+        var moved = (byte[])flat.Clone();
+        for (var y = area.Top; y < area.Bottom; y++)                                    // same grey, one pixel differs: "changed"
+            for (var x = area.Left; x < area.Right; x++)
+            { var i = (y * w + x) * 4; moved[i] = moved[i + 1] = moved[i + 2] = (byte)(grey - 3 + ((x + y) % 2 == 0 ? 0 : 0)); }
+        rig.Frame.Upload(rig.Device.Context, moved);
+        rig.Encoder.Encode(rig.Frame, false, new[] { area }, 2.00);                    // still → changed: BC7
+        // Now a flat tile of exactly `grey` that keeps changing: moving → BC1.
+        var a = (byte[])flat.Clone();
+        for (var y = area.Top; y < area.Bottom; y++)
+            for (var x = area.Left; x < area.Right; x++) { var i = (y * w + x) * 4; a[i] = a[i + 1] = a[i + 2] = (byte)(grey - 1); }
+        rig.Frame.Upload(rig.Device.Context, a);
+        rig.Encoder.Encode(rig.Frame, false, new[] { area }, 2.01);
+        rig.Frame.Upload(rig.Device.Context, flat);
+        var f = rig.Encoder.Encode(rig.Frame, false, new[] { area }, 2.02);
+        Assert.NotNull(f);
+        var (rgb, set, _, bc1, _) = Decode(f!, rig.G);
+        Assert.True(bc1 > 0, "expected the moving tile to go by BC1");
+        int worstSpread = 0, worstErr = 0;
+        for (var y = area.Top; y < area.Bottom; y++)
+            for (var x = area.Left; x < area.Right; x++)
+            {
+                var i = y * w + x;
+                if (!set[i]) continue;
+                int r = rgb[i * 3], g = rgb[i * 3 + 1], b = rgb[i * 3 + 2];
+                worstSpread = Math.Max(worstSpread, Math.Max(Math.Abs(r - g), Math.Abs(b - g)));
+                worstErr = Math.Max(worstErr, Math.Max(Math.Abs(r - grey), Math.Max(Math.Abs(g - grey), Math.Abs(b - grey))));
+            }
+        _out.WriteLine($"grey {grey}: BC1 worst channel spread {worstSpread}, worst error {worstErr}");
+        Assert.True(worstSpread <= 1, $"BC1 tint: channels differ by {worstSpread}");
+        Assert.True(worstErr <= 3, $"BC1 error {worstErr}");
+    }
+
     [Fact]
     public void UnchangedFrame_SendsNothing_EvenWithADirtyRectAndTheRefreshSlice()
     {
