@@ -163,15 +163,13 @@ public sealed class MfH264Encoder : IVideoEncoder
         var drained = _async ? DrainPending(budgetMs) : DrainOne();
         if (drained is null)
         {
+            // _awaitingInput is set only by a real METransformNeedInput. Guessing it here made the next ProcessInput
+            // fire without a credit; the NVIDIA DX12 MFT then answered MF_E_NOTACCEPTING for good (sent=0 forever).
             if (Environment.TickCount64 - _inFlightSinceMs > 500)
-            {
                 _inputInFlight = false;
-                _awaitingInput = true;
-            }
             return null;
         }
         _inputInFlight = false;
-        _awaitingInput = true;
         NoteLatency();
         return FinishFrame(drained);
     }
@@ -357,8 +355,6 @@ public sealed class MfH264Encoder : IVideoEncoder
             return false;
         var tC = System.Diagnostics.Stopwatch.GetTimestamp();
         var slot = _ringPrepared;
-        _ringPrepared = -1;
-        _ringSubmitted = slot;
         var sample = _ring[slot]!;
         sample.SampleTime = _pts;
         sample.SampleDuration = _frameDuration;
@@ -375,8 +371,12 @@ public sealed class MfH264Encoder : IVideoEncoder
         _tSampleMs += System.Diagnostics.Stopwatch.GetElapsedTime(tC, tD).TotalMilliseconds;
         _tSubmitMs += System.Diagnostics.Stopwatch.GetElapsedTime(tD).TotalMilliseconds;
         _tFrames++;
+        if (!accepted)
+            return false;                         // keep _ringPrepared for PumpVideo retry
+        _ringPrepared = -1;
+        _ringSubmitted = slot;
         _pts += _frameDuration;
-        return accepted;
+        return true;
     }
 
     private MfH264Encoder(
@@ -457,9 +457,11 @@ public sealed class MfH264Encoder : IVideoEncoder
             }
         }
 
-        // Prefer HW that actually proves output. Default: sysmem first (known-good on Iris).
-        // DXGI-first only when preferDxgi:true (MacLoop zero-copy) or AFTERSCREEN_MF_FORCE_DXGI=1.
-        var forceDxgi = preferDxgi ?? VideoZeroCopy.PreferDxgiManager;
+        // Prefer HW that actually proves output. Default: sysmem first (known-good on Iris/QSV).
+        // DXGI-first when preferDxgi:true (MacLoop zero-copy), FORCE_DXGI, or a discrete GPU whose
+        // native MFTs need a D3D device (NVENC activate fails without it; DX12 encoder needs it).
+        var forceDxgi = preferDxgi ?? VideoZeroCopy.PreferDxgiManager
+                        || adapter is { IsNvidia: true } or { IsAmd: true };
         var attempts = forceDxgi
             ? new (EnumFlag flags, bool hwOnly, bool useDxgi)[]
             {
@@ -496,7 +498,7 @@ public sealed class MfH264Encoder : IVideoEncoder
             bool async;
             try
             {
-                transform = ActivateEncoder(flags, w, h, bitrate, fps, mgr, out label, hwOnly, out async, codec, tenBit);
+                transform = ActivateEncoder(flags, w, h, bitrate, fps, mgr, out label, hwOnly, out async, codec, tenBit, adapter);
             }
             catch (Exception ex)
             {
@@ -541,7 +543,7 @@ public sealed class MfH264Encoder : IVideoEncoder
                 // second instance that was never fed starts its stream with an IDR + SPS/PPS.
                 if (enc.IsHardware && async && !useDxgi)
                 {
-                    var fresh = TryBuildUnfed(enc, flags, hwOnly, w, h, bitrate, fps, adapterTag, codec, Log);
+                    var fresh = TryBuildUnfed(enc, flags, hwOnly, w, h, bitrate, fps, adapterTag, codec, Log, adapter);
                     if (fresh is not null)
                         return fresh;
                 }
@@ -578,12 +580,12 @@ public sealed class MfH264Encoder : IVideoEncoder
     /// </summary>
     private static MfH264Encoder? TryBuildUnfed(
         MfH264Encoder proven, EnumFlag flags, bool hwOnly, int w, int h, int bitrate, double fps,
-        string adapterTag, VideoCodec codec, Action<string> log)
+        string adapterTag, VideoCodec codec, Action<string> log, GpuAdapterInfo? adapter)
     {
         try
         {
             EnsureStartup(); // the replacement owns one MF reference; proven.Dispose() releases its own
-            var transform = ActivateEncoder(flags, w, h, bitrate, fps, null, out var label, hwOnly, out var async, codec, proven._tenBit);
+            var transform = ActivateEncoder(flags, w, h, bitrate, fps, null, out var label, hwOnly, out var async, codec, proven._tenBit, adapter);
             if (transform is null)
             {
                 ReleaseStartup();
@@ -930,8 +932,14 @@ public sealed class MfH264Encoder : IVideoEncoder
                 if (!submitted && _awaitingInput)
                 {
                     TrySubmit(verbose && sawNeed < 2 ? "ProcessInput" : null);
-                    if (submitted && !waitForOutput)
-                        break;
+                    if (!waitForOutput)
+                        break;   // keep the NeedInput credit; retry on the next pump instead of spinning
+                }
+                else if (!waitForOutput && !submitted)
+                {
+                    // Pipelined SubmitPrepared must not burn ~40ms waiting for NeedInput — that dropped
+                    // ~60 cap to sent≈21 and froze the picture (lat=0, drop thousands/min).
+                    break;
                 }
                 else
                 {
@@ -1180,7 +1188,7 @@ public sealed class MfH264Encoder : IVideoEncoder
                 // Keyframe = IDR NAL (type 5) only. SW MFT CleanPoint is unreliable
                 // (often set on every sample) and would spam videoParams.
                 var avcc = _codec == VideoCodec.hevc
-                    ? AnnexBToHvcc(annexB, out var extracted, out var idr)
+                    ? AnnexBToHvcc(annexB, out var extracted, out var idr, _width, _height)
                     : AnnexBToAvcc(annexB, out extracted, out idr);
                 keyframe = idr;
                 if (extracted.Length > 0)
@@ -1205,16 +1213,56 @@ public sealed class MfH264Encoder : IVideoEncoder
             var blob = type.GetBlob(MediaTypeAttributeKeys.MpegSequenceHeader);
             if (blob is null || blob.Length < 4) return null;
             byte[][] sets;
-            if (_codec == VideoCodec.hevc) _ = AnnexBToHvcc(blob, out sets, out _);
+            if (_codec == VideoCodec.hevc) _ = AnnexBToHvcc(blob, out sets, out _, _width, _height);
             else _ = AnnexBToAvcc(blob, out sets, out _);
             return sets.Length > 0 ? sets : null;
         }
         catch { return null; }
     }
 
+    /// <summary>
+    /// Score how well an MFT name matches the capture/encode adapter. Dual-GPU laptops enumerate Intel QSV
+    /// before NVENC; binding Intel's MFT to an NVIDIA DXGI manager "proves" then stalls (~45 ms submit).
+    /// Native "NVIDIA * Encoder MFT" can fail to activate on some drivers — Microsoft * DX12 Encoder on the
+    /// same DXGI device is then the stable path (score 1).
+    /// </summary>
+    internal static int EncoderVendorScore(string name, GpuAdapterInfo? adapter)
+    {
+        if (adapter is null) return 0;
+        var intel = name.Contains("Quick Sync", StringComparison.OrdinalIgnoreCase)
+                    || name.Contains("Intel", StringComparison.OrdinalIgnoreCase);
+        var nvidia = name.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase);
+        var amd = name.Contains("AMD", StringComparison.OrdinalIgnoreCase);
+        var dx12 = name.Contains("DX12", StringComparison.OrdinalIgnoreCase);
+        if (adapter.IsNvidia)
+        {
+            if (nvidia) return 2;
+            if (dx12) return 1;          // Media Foundation DX12 encoder bound to this GPU
+            if (intel || amd) return -2;
+            return 0;
+        }
+        if (adapter.IsIntel) return intel && !nvidia ? 2 : nvidia || amd ? -2 : 0;
+        if (adapter.IsAmd)
+        {
+            if (amd) return 2;
+            if (dx12) return 1;
+            if (intel || nvidia) return -2;
+            return 0;
+        }
+        return 0;
+    }
+
+    private static bool IsHardwareEncoderName(string name) =>
+        name.Contains("Quick Sync", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("AMD", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("DX12", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("Intel", StringComparison.OrdinalIgnoreCase);
+
     private static IMFTransform? ActivateEncoder(
         EnumFlag flags, int w, int h, int bitrate, double fps, IMFDXGIDeviceManager? dxgi,
-        out string label, bool hardwareOnly, out bool async, VideoCodec codec, bool tenBit)
+        out string label, bool hardwareOnly, out bool async, VideoCodec codec, bool tenBit,
+        GpuAdapterInfo? adapter = null)
     {
         label = "none";
         async = (flags & EnumFlag.EnumFlagAsyncmft) != 0;
@@ -1227,28 +1275,41 @@ public sealed class MfH264Encoder : IVideoEncoder
         using var activates = MediaFactory.MFTEnumEx(
             TransformCategoryGuids.VideoEncoder, (uint)flags, null, outputInfo);
 
+        var verbose = string.Equals(Environment.GetEnvironmentVariable("AFTERSCREEN_MF_VERBOSE"), "1", StringComparison.Ordinal);
+        // Collect candidates, prefer vendor-matched MFT (NVIDIA device → NVENC, not Intel QSV).
+        var candidates = new List<(IMFActivate Activate, string Name, int Score)>();
         foreach (var activate in activates)
         {
-            using (activate)
+            string name = "h264";
+            try
             {
-                string name = "h264";
-                try
-                {
-                    var friendly = activate.GetAllocatedString(TransformAttributeKeys.MftFriendlyNameAttribute);
-                    if (!string.IsNullOrEmpty(friendly)) name = friendly;
-                }
-                catch { /* optional */ }
+                var friendly = activate.GetAllocatedString(TransformAttributeKeys.MftFriendlyNameAttribute);
+                if (!string.IsNullOrEmpty(friendly)) name = friendly;
+            }
+            catch { /* optional */ }
 
-                var isHw = name.Contains("Quick Sync", StringComparison.OrdinalIgnoreCase)
-                           || name.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase)
-                           || name.Contains("AMD", StringComparison.OrdinalIgnoreCase)
-                           || name.Contains("DX12", StringComparison.OrdinalIgnoreCase)
-                           || name.Contains("Intel", StringComparison.OrdinalIgnoreCase);
-                if (string.Equals(Environment.GetEnvironmentVariable("AFTERSCREEN_MF_VERBOSE"), "1", StringComparison.Ordinal))
-                    Console.Error.WriteLine($"[mf] candidate '{name}' isHw={isHw} wantHw={hardwareOnly} dxgi={(dxgi is not null)}");
-                if (hardwareOnly && !isHw) continue;
-                if (!hardwareOnly && isHw) continue;
+            var isHw = IsHardwareEncoderName(name);
+            var score = EncoderVendorScore(name, adapter);
+            if (verbose)
+                Console.Error.WriteLine($"[mf] candidate '{name}' isHw={isHw} score={score} wantHw={hardwareOnly} dxgi={(dxgi is not null)}");
+            if (hardwareOnly && !isHw) { activate.Dispose(); continue; }
+            if (!hardwareOnly && isHw) { activate.Dispose(); continue; }
+            // Never bind the other vendor's MFT to this GPU (Intel QSV on an NVIDIA DXGI device stalls).
+            if (adapter is not null && score < 0)
+            {
+                if (verbose) Console.Error.WriteLine($"[mf] skip '{name}' (vendor mismatch for {adapter.Description})");
+                activate.Dispose();
+                continue;
+            }
+            candidates.Add((activate, name, score));
+        }
+        candidates.Sort((a, b) => b.Score.CompareTo(a.Score));
 
+        IMFTransform? chosen = null;
+        try
+        {
+            foreach (var (activate, name, score) in candidates)
+            {
                 IMFTransform? transform = null;
                 try
                 {
@@ -1270,20 +1331,31 @@ public sealed class MfH264Encoder : IVideoEncoder
                     transform.ProcessMessage(TMessageType.MessageNotifyBeginStreaming, UIntPtr.Zero);
                     transform.ProcessMessage(TMessageType.MessageNotifyStartOfStream, UIntPtr.Zero);
                     label = name;
+                    if (adapter is not null && score >= 2)
+                        Console.WriteLine($"[mf] encoder '{name}' matched GPU '{adapter.Description}'");
+                    else if (adapter is not null)
+                        Console.WriteLine($"[mf] encoder '{name}' on GPU '{adapter.Description}' (score={score})");
                     // Hardware MFTs from the hardware enum are async event-driven even if
                     // EnumFlagSyncmft was requested — always pump events when unlocked async.
                     async = hardwareOnly || async;
-                    return transform;
+                    chosen = transform;
+                    transform = null;
+                    break;
                 }
                 catch (Exception ex)
                 {
-                    if (string.Equals(Environment.GetEnvironmentVariable("AFTERSCREEN_MF_VERBOSE"), "1", StringComparison.Ordinal))
+                    if (verbose)
                         Console.Error.WriteLine($"[mf] activate '{name}' failed: {ex.GetType().Name}: {ex.Message}");
                     transform?.Dispose();
                 }
             }
         }
-        return null;
+        finally
+        {
+            foreach (var (activate, _, _) in candidates)
+                try { activate.Dispose(); } catch { /* ignore */ }
+        }
+        return chosen;
     }
 
     private static void ConfigureNv12(IMFTransform transform, int w, int h, int bitrate, double fps,
@@ -1576,7 +1648,8 @@ public sealed class MfH264Encoder : IVideoEncoder
     /// HEVC Annex-B to length-prefixed NALs (hvcC samples). Parameter sets VPS/SPS/PPS (32/33/34) are
     /// returned separately; AUD/SEI are dropped; hasIdr = IDR_W_RADL or IDR_N_LP.
     /// </summary>
-    internal static byte[] AnnexBToHvcc(byte[] annexB, out byte[][] parameterSets, out bool hasIdr)
+    internal static byte[] AnnexBToHvcc(byte[] annexB, out byte[][] parameterSets, out bool hasIdr,
+        int visibleW = 0, int visibleH = 0)
     {
         var nals = new List<byte[]>();
         var sets = new List<byte[]>();
@@ -1594,7 +1667,8 @@ public sealed class MfH264Encoder : IVideoEncoder
                 var nal = new byte[len];
                 Buffer.BlockCopy(annexB, start, nal, 0, len);
                 var t = (nal[0] >> 1) & 0x3F;
-                if (t is 32 or 33 or 34) sets.Add(nal);
+                if (t == 33 && visibleW > 0) sets.Add(HevcSps.FixConformanceWindow(nal, visibleW, visibleH));
+                else if (t is 32 or 33 or 34) sets.Add(nal);
                 else if (t < 32) // VCL only: drop AUD (35) and SEI (39, 40)
                 {
                     if (t is 19 or 20) hasIdr = true;

@@ -95,6 +95,9 @@ public sealed class DxgiCapture : IDisposable
     private bool _pendingAll = true; // first frame is whole
     private RawRect[] _dirtyBuf = new RawRect[64];
     private OutduplMoveRect[] _moveBuf = new OutduplMoveRect[16];
+    // When the hybrid video layer is showing tiles, undirtied regions in GpuFrame stay stale (YouTube
+    // freeze after alt-tab). Capture thread ORs this into pendingAll so ConvertGpu sees a full picture.
+    private int _forceFullCopy;
 
     // Step-0 instrumentation: GPU copy + map wait, and CPU region copy/scale (ms per emitted frame).
     private double _readbackMsSum;
@@ -117,9 +120,20 @@ public sealed class DxgiCapture : IDisposable
     public int MonitorWidth => _srcW;
     public int MonitorHeight => _srcH;
 
+    /// <summary>
+    /// While true, every acquired frame copies the whole desktop into the GPU picture (Mac SCStream
+    /// always delivers a full texture). Needed whenever the video layer may display tiles outside the
+    /// current dirty set.
+    /// </summary>
+    public bool ForceFullCopy
+    {
+        get => Volatile.Read(ref _forceFullCopy) != 0;
+        set => Volatile.Write(ref _forceFullCopy, value ? 1 : 0);
+    }
+
     /// <summary>One DXGI output (monitor) on one adapter.</summary>
     public sealed record OutputInfo(
-        int AdapterIndex, string Adapter, int OutputIndex, string DeviceName,
+        int AdapterIndex, string Adapter, long AdapterLuid, int OutputIndex, string DeviceName,
         int Left, int Top, int Width, int Height, bool Attached)
     {
         public bool IsPrimaryPosition => Left == 0 && Top == 0;
@@ -137,14 +151,16 @@ public sealed class DxgiCapture : IDisposable
         {
             using (adapter)
             {
-                var name = adapter.Description1.Description ?? $"Adapter{a}";
+                var desc = adapter.Description1;
+                var name = desc.Description ?? $"Adapter{a}";
+                var luid = ((long)desc.Luid.HighPart << 32) | (uint)desc.Luid.LowPart;
                 for (uint o = 0; adapter.EnumOutputs(o, out var output).Success; o++)
                 {
                     using (output)
                     {
                         var d = output.Description;
                         var r = d.DesktopCoordinates;
-                        list.Add(new OutputInfo((int)a, name, (int)o, d.DeviceName ?? "?",
+                        list.Add(new OutputInfo((int)a, name, luid, (int)o, d.DeviceName ?? "?",
                             r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, d.AttachedToDesktop));
                     }
                 }
@@ -231,17 +247,30 @@ public sealed class DxgiCapture : IDisposable
         using (adapter)
         {
             var luid = ((long)adapter.Description1.Luid.HighPart << 32) | (uint)adapter.Description1.Luid.LowPart;
+            var gpuOff = string.Equals(Environment.GetEnvironmentVariable("AFTERSCREEN_GPU"), "0", StringComparison.Ordinal);
             var useShared = _shared is not null && sel.Width == _dstW && sel.Height == _dstH
                 && _shared.Adapter.AdapterLuid == luid
-                && !string.Equals(Environment.GetEnvironmentVariable("AFTERSCREEN_GPU"), "0", StringComparison.Ordinal);
+                && !gpuOff;
             if (useShared)
             {
                 _device = _shared!.Device;
                 _context = _shared.Context;
                 _ownsDevice = false;
+                Console.WriteLine($"[capture] GPU picture on '{_shared.Adapter.Description}' {sel.Width}x{sel.Height}");
             }
             else
             {
+                var why = new List<string>();
+                if (_shared is null) why.Add("no shared encode device");
+                else
+                {
+                    if (sel.Width != _dstW || sel.Height != _dstH)
+                        why.Add($"size monitor {sel.Width}x{sel.Height} != stream {_dstW}x{_dstH}");
+                    if (_shared.Adapter.AdapterLuid != luid)
+                        why.Add($"adapter capture '{sel.Adapter}' != encode '{_shared.Adapter.Description}'");
+                    if (gpuOff) why.Add("AFTERSCREEN_GPU=0");
+                }
+                Console.WriteLine("[capture] GPU picture off → CPU readback: " + string.Join("; ", why));
                 D3D11.D3D11CreateDevice(
                     adapter,
                     DriverType.Unknown,
@@ -482,6 +511,8 @@ public sealed class DxgiCapture : IDisposable
                     try
                     {
                         AccumulateDirty(frameInfo);
+                        if (Volatile.Read(ref _forceFullCopy) != 0)
+                            _pendingAll = true;
                         // Pointer-only update: desktop pixels are unchanged, nothing to emit.
                         if (_pendingAll || _pending.Count > 0)
                             frame = CopyToGpu(resource, frameInfo);

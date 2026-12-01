@@ -115,6 +115,47 @@ public class EncodeTests
     }
 
     [Fact]
+    public void EncoderVendorScore_PrefersMatchingGpu()
+    {
+        var nvidia = new GpuAdapterInfo(1, "NVIDIA GeForce RTX 4060 Laptop GPU", GpuAdapterInfo.VendorNvidia, 0x28E0, true);
+        var intel = new GpuAdapterInfo(2, "Intel(R) UHD Graphics", GpuAdapterInfo.VendorIntel, 0x1234, true);
+        Assert.True(MfH264Encoder.EncoderVendorScore("NVIDIA HEVC Encoder MFT", nvidia) >
+                    MfH264Encoder.EncoderVendorScore("Intel® Hardware H265 Encoder MFT", nvidia));
+        Assert.True(MfH264Encoder.EncoderVendorScore("Microsoft HEVC DX12 Encoder", nvidia) > 0);
+        Assert.True(MfH264Encoder.EncoderVendorScore("Intel® Quick Sync Video H.264 Encoder MFT", intel) >
+                    MfH264Encoder.EncoderVendorScore("NVIDIA H.264 Encoder MFT", intel));
+        Assert.True(MfH264Encoder.EncoderVendorScore("Intel® Hardware H265 Encoder MFT", nvidia) < 0);
+    }
+
+    [Fact]
+    public void PreferForCapture_MatchesSelectedOutputAdapter()
+    {
+        var outputs = Capture.DxgiCapture.ListOutputs();
+        Assert.NotEmpty(outputs);
+        var sel = Capture.DxgiCapture.SelectOutput(outputs);
+        Assert.NotNull(sel);
+        var matched = GpuAdapters.PreferForCapture();
+        Assert.NotNull(matched);
+        Assert.Equal(sel!.AdapterLuid, matched!.AdapterLuid);
+    }
+
+    [Fact]
+    public void PreferForCapture_VddIndex_AlignsWhenPresent()
+    {
+        var outputs = Capture.DxgiCapture.ListOutputs();
+        var second = outputs.FirstOrDefault(o => o.Attached && !o.IsPrimaryPosition);
+        if (second is null) return; // no extended/VDD monitor in this environment
+        var idx = outputs.ToList().IndexOf(second).ToString();
+        var matched = GpuAdapters.PreferForCapture(idx);
+        Assert.NotNull(matched);
+        Assert.Equal(second.AdapterLuid, matched!.AdapterLuid);
+        // Dual-GPU laptops: VDD often sits on NVIDIA while Prefer() stays Intel — that mismatch is what we fix.
+        var legacy = GpuAdapters.Prefer();
+        if (legacy is not null && legacy.AdapterLuid != second.AdapterLuid)
+            Assert.NotEqual(legacy.AdapterLuid, matched.AdapterLuid);
+    }
+
+    [Fact]
     public void D3dEncodeDevice_CreatesOnPreferredAdapter()
     {
         var d3d = D3dEncodeDevice.TryCreate();
@@ -228,5 +269,37 @@ public class EncodeTests
         Assert.Equal("reduced", EncodeServices.ResolveStreamResolution("auto", panel, source, 0.1));
         Assert.Equal("panel", EncodeServices.ResolveStreamResolution("auto", panel, source, 1.0));
         Assert.True(EncodeServices.FullScreenGbps(panel) > 0.4 && EncodeServices.FullScreenGbps(panel) < 0.5);
+    }
+
+    // SPS the Microsoft HEVC DX12 encoder (NVIDIA) wrote for 2880x1620: coded 2880x1632, conf_win_bottom_offset 12 (shows 1608).
+    private const string Dx12Sps2880x1620 =
+        "420101022000000300B00000030000030096A00168200661F1AD8B2D290844E7FE00020002020000030002000003007847D0";
+
+    [Fact]
+    public void HevcSps_FixesDoubledConformanceBottom()
+    {
+        var sps = Convert.FromHexString(Dx12Sps2880x1620);
+        Assert.True(HevcSps.TryRead(sps, out var w, out var h, out var offs, out _));
+        Assert.Equal((2880, 1632), (w, h));
+        Assert.Equal(new[] { 0, 0, 0, 12 }, offs);              // 1632 - 24 = 1608 visible rows: the bug
+
+        var fixedSps = HevcSps.FixConformanceWindow(sps, 2880, 1620);
+        Assert.True(HevcSps.TryRead(fixedSps, out w, out h, out offs, out _));
+        Assert.Equal((2880, 1632), (w, h));
+        Assert.Equal(new[] { 0, 0, 0, 6 }, offs);               // 1632 - 12 = 1620
+
+        // Idempotent: an already right SPS is returned untouched.
+        Assert.Same(fixedSps, HevcSps.FixConformanceWindow(fixedSps, 2880, 1620));
+    }
+
+    [Fact]
+    public void HevcSps_LeavesUnparsableAndMatchingAlone()
+    {
+        var sps = Convert.FromHexString(Dx12Sps2880x1620);
+        Assert.Same(sps, HevcSps.FixConformanceWindow(sps, 0, 0));
+        var tiny = new byte[] { 0x42, 0x01, 1, 2, 3 };
+        Assert.Same(tiny, HevcSps.FixConformanceWindow(tiny, 2880, 1620));
+        var vps = new byte[20]; vps[0] = 0x40;
+        Assert.Same(vps, HevcSps.FixConformanceWindow(vps, 2880, 1620));
     }
 }

@@ -15,12 +15,13 @@ public static class PathPolicy
     /// A session moving to another link: size and rate stay; path, video layer bitrate and link follow capacity.
     /// Does not re-measure encoder capacity (keeps current video pixels).
     /// </summary>
-    public static StreamConfig Relink(StreamConfig current, LinkKind link, double? capacityGbps, Welcome welcome)
+    public static StreamConfig Relink(StreamConfig current, LinkKind link, double? capacityGbps, Welcome welcome,
+        bool keepHybridOnFastWire = false)
     {
         var fps = current.FrameRate > 0 ? current.FrameRate : 60;
         var stream = current.StreamPixels;
         var wired = link is LinkKind.thunderbolt or LinkKind.usb or LinkKind.ethernet or LinkKind.loopback;
-        if (wired && (capacityGbps ?? 0) >= TileCapacityGbps(stream, fps))
+        if (wired && !keepHybridOnFastWire && (capacityGbps ?? 0) >= TileCapacityGbps(stream, fps))
         {
             return new StreamConfig
             {

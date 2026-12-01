@@ -81,6 +81,16 @@ internal sealed class GpuVideoProcessorNv12 : IDisposable
             vc.VideoProcessorSetStreamDestRect(proc, 0, true, new RawRect(0, 0, dstW, dstH));
             vc.VideoProcessorSetOutputTargetRect(proc, true, new RawRect(0, 0, dstW, dstH));
 
+            // The receiver decodes video as BT.709 video range (Y 16..235) and the tiles are exact RGB, so the VP must
+            // produce exactly that. Left unset the driver picks its own: Intel gives video range, NVIDIA gives FULL
+            // range (white = Y 255 / 1023), and the receiver's extra expansion then clips every light grey (>= ~235) to
+            // white while the picture is on video - the grey that vanished during scrolling.
+            // D3D11_VIDEO_PROCESSOR_COLOR_SPACE: RGB_Range 0 = 0-255; YCbCr_Matrix 1 = BT.709; Nominal_Range 1 = 16-235, 2 = 0-255.
+            var rgbIn = new VideoProcessorColorSpace { Usage = 0, RGB_Range = 0, YCbCr_Matrix = 1, YCbCr_xvYCC = 0, Nominal_Range = 2 };
+            var yuvOut = new VideoProcessorColorSpace { Usage = 0, RGB_Range = 0, YCbCr_Matrix = 1, YCbCr_xvYCC = 0, Nominal_Range = 1 };
+            vc.VideoProcessorSetStreamColorSpace(proc, 0, rgbIn);
+            vc.VideoProcessorSetOutputColorSpace(proc, yuvOut);
+
             return new GpuVideoProcessorNv12(vd, vc, enumer, proc, srcW, srcH, dstW, dstH, tenBit);
         }
         catch (Exception ex)
