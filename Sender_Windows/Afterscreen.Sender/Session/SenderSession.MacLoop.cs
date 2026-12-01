@@ -75,16 +75,24 @@ public sealed partial class SenderSession
         }
         if (capture is null || tile is null || capture.Gpu is null)
         {
-            Console.WriteLine("[gpu-tiles] GPU picture unavailable (needs a hardware adapter shared with the monitor and a stream the size of the monitor); using the CPU tile path");
+            var why = new List<string>();
+            if (gpuDev is null) why.Add("no D3D encode device");
+            if (capture is null) why.Add("capture failed");
+            else if (!capture.HasGpuFrame)
+                why.Add($"no GPU picture on '{capture.Selected?.Adapter}' {capture.MonitorWidth}x{capture.MonitorHeight} → stream {width}x{height}");
+            if (tile is null) why.Add("GpuTileEncoder.TryCreate failed");
+            Console.WriteLine("[gpu-tiles] GPU picture unavailable → CPU tile path (" + string.Join("; ", why) +
+                              "). Capture+encode must share one adapter and stream size must equal the monitor.");
             tile?.Dispose();
             capture?.Dispose();
             gpuDev?.Dispose();
             StreamLoop(pipeline, ct);
             return;
         }
+        Console.WriteLine($"[gpu-tiles] GPU path on '{gpuDev!.Adapter.Description}' {width}x{height}");
 
         // Phase B: one MF create on gpuDev (EncodeServices deferred video when ZEROCOPY). Avoid create+dispose residue.
-        if (VideoZeroCopy.Wanted && gpuDev is not null && config.Video is { } zcLayer)
+        if (VideoZeroCopy.Wanted && config.Video is { } zcLayer)
         {
             try
             {
@@ -138,6 +146,8 @@ public sealed partial class SenderSession
             tile.Bc7MotionLimit = (int)(linkGbps * 0.5e9 / 8 / fps / tileBytes);
             tile.Motion = TileMotion.Bc1;               // until the video layer has delivered its first IDR + parameter sets
             tile.SettleLimit = int.MaxValue;
+            // Iris StreamLoop: settleLimit=0 cleared sticky without BC7 (EncodeMarks settle was 40–90ms and
+            // flashed YUV→RGB boxes). Keep Mac SettleLimit for viaVideo budgeting; skip settle BC7 emits.
 
             var codec = config.Video?.Codec ?? VideoCodec.h264;
             var videoReady = false;
@@ -367,6 +377,7 @@ public sealed partial class SenderSession
             {
                 // Mac FrameStreamer.send: refinements set TileFlags.refinement (flashBlocks on receiver).
                 var flags = refinement ? TileFlags.Refinement : (byte)0;
+                WireRecorder.Tile(payload);
                 _conn?.Send(new Message(MessageType.TileFrame, flags, payload));
                 Snapshot.FramesSent++;
                 sentFrames++;
@@ -390,6 +401,7 @@ public sealed partial class SenderSession
                 }
                 if (!videoParamsSent)
                     return;                              // a P frame the receiver cannot decode yet
+                WireRecorder.Video(v);
                 _conn?.Send(new Message(MessageType.VideoFrame, 0, VideoWire.Frame(v.Keyframe, v.Avcc)));
                 _vidIv.Note();
                 Snapshot.FramesSent++;
@@ -452,17 +464,13 @@ public sealed partial class SenderSession
                 bool taken;
                 try { taken = mf.SubmitPrepared(forceKeyframe: next.Key || !videoParamsSent); }
                 catch (Exception ex) { FallBackToBc1("encode: " + ex.Message); return; }
-                next.Prepared = false;
                 if (taken)
                 {
+                    next.Prepared = false;
                     next.Submitted = true;
                     next.Since = nowMs;
                 }
-                else
-                {
-                    next.WaitsVideo = false;            // not taken: its tile frame goes without a new picture
-                    Drain();
-                }
+                // else keep Prepared — encoder was not ready for NeedInput; PumpVideo retries.
             }
 
             // Collects a finished output (no waiting when budgetMs is 0), then feeds the encoder the prepared frame.
@@ -570,6 +578,9 @@ public sealed partial class SenderSession
                     var outFrame = tile.Encode(frame.Gpu!, forceAll, frame.Dirty, NowSeconds(), queueWasFull, start);
                     _tileMsSum += Stopwatch.GetElapsedTime(encT0).TotalMilliseconds;
                     _tileN++;
+                    // Video tiles can show any part of the picture; dirty-only GPU copies leave undirtied
+                    // regions stale (alt-tab away from YouTube → frozen video mask). Match Mac full texture.
+                    capture.ForceFullCopy = tile.LossyTiles > 0;
                     var congestedNow = queueWasFull;
                     queueWasFull = false;
                     dirtyTilesSum += tile.ChangedTiles;

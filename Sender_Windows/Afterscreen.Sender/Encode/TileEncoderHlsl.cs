@@ -63,13 +63,45 @@ uint3 orderBC1(uint c0, uint c1, in int3 px[16]) {
     return uint3(c0 | (c1 << 16), bits, err);
 }
 
+// A flat block whose colour 565 cannot hold: search the neighbouring endpoint pairs for the palette entry that is
+// closest AND least tinted. Rounding each channel alone turns neutral grey 242 into (239, 243, 239), a green cast on
+// every UI background that moves; the interpolated entries of two neutral levels (247, 239) give 241/242 neutral.
+uint2 flatBC1(int3 x, uint base) {
+    int3 qb = int3((base >> 11) & 31, (base >> 5) & 63, base & 31);
+    uint bestErr = 0xffffffffu, bc0 = base, bc1 = base, bk = 0;
+    [loop] for (int a = 0; a < 27; a++) {
+        int3 qa = clamp(qb + int3(a % 3 - 1, (a / 3) % 3 - 1, a / 9 - 1), int3(0, 0, 0), int3(31, 63, 31));
+        uint ca = ((uint)qa.x << 11) | ((uint)qa.y << 5) | (uint)qa.z;
+        int3 ea = unpack565(ca);
+        [loop] for (int b = 0; b < 27; b++) {
+            int3 qc = clamp(qb + int3(b % 3 - 1, (b / 3) % 3 - 1, b / 9 - 1), int3(0, 0, 0), int3(31, 63, 31));
+            uint cb = ((uint)qc.x << 11) | ((uint)qc.y << 5) | (uint)qc.z;
+            if (cb >= ca) continue;                              // c0 > c1 required
+            int3 eb = unpack565(cb);
+            int3 pal[4] = { ea, eb, interp(ea, eb, 21), interp(ea, eb, 43) };
+            [unroll] for (uint k = 0; k < 4; k++) {
+                int3 d = pal[k] - x;
+                uint e = (uint)(d.x * d.x + d.y * d.y + d.z * d.z) * 16u + (uint)(abs(pal[k].x - pal[k].y) + abs(pal[k].z - pal[k].y));
+                if (e < bestErr) { bestErr = e; bc0 = ca; bc1 = cb; bk = k; }
+            }
+        }
+    }
+    return uint2(bc0 | (bc1 << 16), bk * 0x55555555u);
+}
+
 // Principal-axis endpoints, then one least-squares refit
 uint2 encodeBC1(uint2 blk) {
     int3 px[16];
     float3 ep0, ep1;
     fitBlock(blk, px, ep0, ep1);
     uint3 first = orderBC1(pack565(ep1), pack565(ep0), px);
-    if (first.z == 0xffffffffu) return first.xy;
+    if (first.z == 0xffffffffu) {
+        bool flat = true;
+        [unroll] for (uint i = 1; i < 16; i++) flat = flat && all(px[i] == px[0]);
+        uint c = first.x & 0xffffu;
+        if (flat && any(unpack565(c) != px[0])) return flatBC1(px[0], c);
+        return first.xy;
+    }
     uint bits = first.y;
 
     float aa = 0, ab = 0, bb = 0;
