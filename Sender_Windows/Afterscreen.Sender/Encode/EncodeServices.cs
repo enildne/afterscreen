@@ -48,6 +48,15 @@ public sealed class EncodePipeline : IDisposable
 
 public static class EncodeServices
 {
+    public const int NvidiaVendorId = 0x10DE;
+
+    /// <summary>
+    /// True when the capture monitor's adapter is NVIDIA. There the hybrid (video + tiles) path is the default even on a
+    /// fast wired link: the HEVC path is verified on screen, uses less link and keeps motion near-lossless.
+    /// </summary>
+    public static bool HybridByDefaultAdapter(GpuAdapterInfo? adapter = null) =>
+        (adapter ?? GpuAdapters.PreferForCapture())?.VendorId == NvidiaVendorId;
+
     /// <summary>
     /// Picks tile + optional MF video. GPU choice is DXGI adapter based —
     /// new vendors need an adapter match + backend plugin, not session changes.
@@ -56,8 +65,11 @@ public static class EncodeServices
         PixelSize? streamOverride = null, bool test = false, string streamResolution = "auto")
     {
         options ??= new EncodeOptions();
-        var adapter = options.Adapter ?? GpuAdapters.Prefer();
+        // Match the capture monitor's adapter (VDD on NVIDIA must not keep Intel-first Prefer).
+        var adapter = options.Adapter ?? GpuAdapters.PreferForCapture();
         var d3d = D3dEncodeDevice.TryCreate(adapter);
+        if (adapter is not null)
+            Console.WriteLine($"[encode] adapter '{adapter.Description}' (capture-matched{(options.Adapter is null ? "" : ", options override")})");
         // Mac streams at the receiver's refresh rate. The old 30 fps cap worked around a ~10 ms
         // CPU readback/scale/probe cost that dirty-rect capture removed; the frame gate also
         // aliased against the 60 Hz desktop at 30 (sent 24, cap 48). Cap at 60 (the measured
@@ -86,9 +98,23 @@ public static class EncodeServices
         var hybridEnv = Environment.GetEnvironmentVariable("AFTERSCREEN_HYBRID");
         // HEVC (Mac PathPolicy picks it whenever the receiver decodes it) is opt-in until verified on
         // screen: AFTERSCREEN_CODEC=hevc. Falls back to H.264 if no HEVC encoder proves output.
-        var wantHevc = string.Equals(Environment.GetEnvironmentVariable("AFTERSCREEN_CODEC"), "hevc",
-            StringComparison.OrdinalIgnoreCase) && welcome.HevcDecode;
-        var preferHybrid = (welcome.H264Decode || wantHevc) && !string.Equals(hybridEnv, "0", StringComparison.Ordinal);
+        // On NVIDIA the HEVC path is verified on screen (Microsoft HEVC DX12 encoder, BT.709 video range), so it is the
+        // default there; AFTERSCREEN_CODEC=h264|hevc overrides on any adapter.
+        var onNvidia = HybridByDefaultAdapter(adapter);
+        var codecEnv = Environment.GetEnvironmentVariable("AFTERSCREEN_CODEC");
+        var wantHevc = (string.IsNullOrWhiteSpace(codecEnv) ? onNvidia : string.Equals(codecEnv, "hevc", StringComparison.OrdinalIgnoreCase))
+            && welcome.HevcDecode;
+        // Mac PathPolicy.path: a wired link that carries the lossless tiles (>= tileCapacity) needs no video layer at all.
+        // Without this rule the port ran hybrid everywhere and every tile moving between video and BC7 showed as a box.
+        // AFTERSCREEN_HYBRID=1 forces the hybrid path anyway.
+        var wired = link is LinkKind.thunderbolt or LinkKind.usb or LinkKind.ethernet or LinkKind.loopback;
+        // NVIDIA: hybrid is the default even on a fast wired link (lower link use, near-lossless motion) - tiles only
+        // there with AFTERSCREEN_HYBRID=0.
+        var tileOnly = wired && !onNvidia && (capacityGbps ?? 0) >= PathPolicy.TileCapacityGbps(stream, fps)
+            && !string.Equals(hybridEnv, "1", StringComparison.Ordinal);
+        if (tileOnly)
+            Console.WriteLine($"[path] tiles only: {link} link {capacityGbps:0.00} Gbps >= {PathPolicy.TileCapacityGbps(stream, fps):0.00} Gbps needed (no video layer)");
+        var preferHybrid = (welcome.H264Decode || wantHevc) && !string.Equals(hybridEnv, "0", StringComparison.Ordinal) && !tileOnly;
 
         if (preferHybrid)
         {

@@ -4,7 +4,7 @@ Windows PC 화면을 Mac **Afterscreen Receiver**(5K iMac 등)로 보내는 **Wi
 
 ## 개요
 
-Mac **Afterscreen Sender**와 같은 프로토콜(protocol 11)로 Receiver에 연결합니다. Mac 쪽 구현(`Sender/`, `Receiver/`, `Core/`)이 정본이고, Windows는 그 동작을 C#/.NET 8 · D3D11 · Media Foundation(QSV)으로 포팅한 것입니다. 설계·포팅 메모는 [`docs/`](docs)를 봅니다.
+Mac **Afterscreen Sender**와 같은 프로토콜(protocol 11)로 Receiver에 연결합니다. Mac 쪽 구현(`Sender/`, `Receiver/`, `Core/`)이 정본이고, Windows는 그 동작을 C#/.NET 8 · D3D11 · Media Foundation(Intel QSV / NVIDIA)으로 포팅한 것입니다. 설계·포팅 메모는 [`docs/`](docs)를 봅니다.
 
 ## 목적
 
@@ -42,7 +42,7 @@ Mac **Afterscreen Sender**와 같은 프로토콜(protocol 11)로 Receiver에 �
 
 ### 3. Windows 쪽 권장
 
-- .NET 8 SDK, Windows 10/11 x64, **Intel QSV**(HEVC) 가능 GPU/드라이버.
+- .NET 8 SDK, Windows 10/11 x64, HEVC 하드웨어 인코딩이 되는 GPU/드라이버(**Intel QSV** 또는 **NVIDIA**, 아래 [NVIDIA 인코더](#nvidia-인코더) 참고).
 - 프로세스 **per-monitor DPI aware**(앱 manifest 포함).
 - Bonjour/탐색용으로 방화벽이 로컬 `_afterscreen._tcp`를 막지 않을 것.
 - 표시 방법: 앱에서 **확장(extend)** + 출력 모니터가 VDD(2880×1620)인지 확인.  
@@ -53,6 +53,54 @@ Mac **Afterscreen Sender**와 같은 프로토콜(protocol 11)로 Receiver에 �
 - **일반 USB‑C(Billboard만 잡히는 Win↔Mac)** 로는 NIC가 없어 이 앱만으로 직결 불가. TB/USB4로 P2P NIC가 뜨거나 유선 LAN/Wi‑Fi를 씁니다.
 - 강제 종료(`taskkill`) 시 VDD가 켜진 채 남을 수 있음 → 정상 Quit/Disconnect, 또는 장치 관리자에서 Virtual Display Driver disable.
 - QSV 인코더를 만들고 버릴 때마다 드라이버 Working Set 잔여(~수백 MB)가 남을 수 있음(재연결 시 WS 증가).
+
+## NVIDIA 인코더
+
+Intel + NVIDIA 듀얼 GPU 노트북에서 VDD가 **NVIDIA 어댑터**에 붙는 경우를 위한 경로입니다. 캡처와 영상 인코딩을 그 어댑터에서 함께 하고(GPU 텍스처 그대로, CPU 읽기 없음), BGRA→P010 변환도 같은 디바이스의 VideoProcessor로 합니다.
+
+### 구현·검증한 환경
+
+아래 **한 대의 환경에서만** 구현하고 확인했습니다.
+
+| 항목 | 내용 |
+|---|---|
+| PC | Acer Predator PHN16-71 (노트북), BIOS V1.20 |
+| CPU / 메모리 | Intel Core i9-13900HX (24코어 / 32스레드), 64 GB |
+| GPU | NVIDIA GeForce RTX 4060 Laptop GPU (Windows 드라이버 32.0.16.2124) + 내장 Intel UHD Graphics (31.0.101.4146), 하이브리드 그래픽 |
+| 내장 화면 | 2560×1600 @ 60 Hz, Intel 내장 GPU에 연결(주 모니터) |
+| OS | Windows 11 Pro (10.0.26300) |
+| 가상 모니터 | MikeTheTech Virtual Display Driver 11.30.4.434, 2880×1620 @ 60 Hz, 출력이 **NVIDIA 어댑터**에 붙음. 확장 모니터로 쓰며 `AFTERSCREEN_OUTPUT=1`이 이 출력 |
+| 다른 가상 디스플레이 | Parsec Virtual Display Adapter 0.45.0.0이 같이 설치돼 있음(사용하지 않음) |
+| 영상 인코더 | Microsoft HEVC DX12 Encoder(NVIDIA GPU의 D3D12 비디오 인코딩), HEVC Main10, GPU 제로카피 |
+| Receiver | iMac (Retina 5K, 27-inch, 2017) |
+| 네트워크 | 유선: Killer E3100G 2.5GbE(상대와 1 Gbps로 연결, 측정 약 0.95 Gbps). 무선: Killer Wi-Fi 6 AX1650i |
+| 빌드 | net8.0-windows (.NET SDK 9.0 / 10.0으로 빌드) |
+
+### 동작
+
+- 캡처 모니터가 NVIDIA 어댑터에 있으면 **하이브리드(움직임=영상, 정지=BC7 타일)와 HEVC가 기본**입니다. 링크가 바뀌어 경로를 다시 고를 때도 같습니다.
+- 다른 어댑터는 Mac과 같은 규칙을 따릅니다: 유선 링크가 타일을 실을 만큼 충분하면 영상 레이어 없이 타일만 보냅니다.
+- 덮어쓰기: `AFTERSCREEN_HYBRID=0|1`(0 = 타일 전용, 1 = 하이브리드 강제), `AFTERSCREEN_CODEC=h264|hevc`.
+
+### 이 경로에서 따로 처리한 것
+
+- **색 범위**: D3D11 VideoProcessor의 RGB→YCbCr 기본 출력은 드라이버마다 다릅니다(Intel은 video range, NVIDIA는 full range). Receiver는 BT.709 video range로 고정 디코딩하므로, 입력(RGB 0–255)과 출력(BT.709 16–235) 색공간을 명시합니다. 빠지면 밝은 회색이 영상 레이어에서 흰색으로 잘립니다.
+- **HEVC SPS**: DX12 인코더가 2880×1620에서 conformance window 아래쪽 오프셋을 두 배로 써서 1608줄로 디코딩됩니다. 코딩 크기와 요청 크기에서 다시 계산해 SPS를 고칩니다.
+- **MFT 입력 크레딧**: `METransformNeedInput` 이벤트로만 입력 가능 상태를 정합니다. 추측으로 입력하면 MFT가 `MF_E_NOTACCEPTING`에 멈춥니다.
+- **BC1**: 평탄한 회색 블록이 565 반올림으로 녹색 쪽으로 기울지 않게 끝점을 탐색합니다.
+
+### 아직 확인하지 못한 것
+
+- 다른 NVIDIA GPU·드라이버, AMD GPU는 확인하지 않았습니다.
+- NVIDIA 자체 NVENC MFT(`NVIDIA HEVC Encoder MFT`)는 DXGI 디바이스 매니저와 활성화할 때 `E_UNEXPECTED`로 실패해서 Microsoft DX12 인코더로 폴백합니다. 둘 다 GPU 하드웨어 인코딩이지만 원인은 찾지 못했습니다.
+- 연결 직후 약 1초 동안 `sent=0`이 한 번 나옵니다.
+- 메모리(이 환경에서 측정): 스트리밍 엔진은 하이브리드 약 340–400 MB, 타일 전용 약 170 MB, 앱 전체는 약 700 MB 안팎이며 시간이 지나도 늘지 않았습니다.
+
+### 진단 도구
+
+- `Afterscreen.Sender.exe monitors` / `gpu-path`: 캡처와 인코딩이 어느 어댑터에 놓이는지 출력합니다.
+- `decode-check`: 실제 인코더로 페이지 같은 화면을 인코딩하고 Windows HEVC 디코더로 풀어서 영역별 색을 출력합니다.
+- `AFTERSCREEN_RECORD=경로`로 보낸 타일·영상 프레임을 기록하고, `replay-check 경로`로 Receiver와 같은 규칙으로 합성해 회색 샘플 수, 타일↔영상 톤 곡선, PNG를 얻습니다.
 
 ## 빌드·실행 (요약)
 

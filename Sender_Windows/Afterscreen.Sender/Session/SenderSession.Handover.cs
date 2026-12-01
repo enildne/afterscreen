@@ -327,7 +327,7 @@ public sealed partial class SenderSession
                 Snapshot.CapacityGbps = h.Gbps;
                 if (Snapshot.Config is { } current && Snapshot.Peer is { } welcome)
                 {
-                    var cfg = PathPolicy.Relink(current, h.Kind, h.Gbps, welcome);
+                    var cfg = PathPolicy.Relink(current, h.Kind, h.Gbps, welcome, keepHybridOnFastWire: EncodeServices.HybridByDefaultAdapter());
                     Snapshot.Config = cfg;
                     if (cfg.Video is { } v)
                     {

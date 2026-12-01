@@ -52,4 +52,46 @@ public static class GpuAdapters
                ?? list.FirstOrDefault(a => a.IsHardware)
                ?? list.FirstOrDefault();
     }
+
+    /// <summary>
+    /// Adapter that owns the selected capture monitor (<c>AFTERSCREEN_OUTPUT</c>). Capture and encode must share
+    /// this device for the GPU picture / zero-copy path; <see cref="Prefer"/> alone picks Intel first and breaks
+    /// VDD sitting on NVIDIA (or any non-Intel output).
+    /// <para>
+    /// Override with <c>AFTERSCREEN_GPU_ADAPTER=intel|nvidia|amd</c> (forces vendor) or leave unset for capture match.
+    /// </para>
+    /// </summary>
+    public static GpuAdapterInfo? PreferForCapture(string? outputSpec = null, IEnumerable<GpuAdapterInfo>? adapters = null)
+    {
+        var list = adapters?.ToList() ?? List().ToList();
+        var force = Environment.GetEnvironmentVariable("AFTERSCREEN_GPU_ADAPTER");
+        if (!string.IsNullOrWhiteSpace(force))
+        {
+            var forced = force.Trim().ToLowerInvariant() switch
+            {
+                "intel" => list.FirstOrDefault(a => a.IsHardware && a.IsIntel),
+                "nvidia" => list.FirstOrDefault(a => a.IsHardware && a.IsNvidia),
+                "amd" => list.FirstOrDefault(a => a.IsHardware && a.IsAmd),
+                _ => null,
+            };
+            if (forced is not null) return forced;
+        }
+
+        try
+        {
+            var outputs = Capture.DxgiCapture.ListOutputs();
+            var sel = Capture.DxgiCapture.SelectOutput(outputs, outputSpec);
+            if (sel is not null)
+            {
+                var match = list.FirstOrDefault(a => a.IsHardware && a.AdapterLuid == sel.AdapterLuid);
+                if (match is not null) return match;
+            }
+        }
+        catch
+        {
+            // DXGI enum can fail in headless CI; fall through.
+        }
+
+        return Prefer(list);
+    }
 }
