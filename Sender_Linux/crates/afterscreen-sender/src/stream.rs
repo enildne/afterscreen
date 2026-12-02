@@ -1,22 +1,49 @@
-//! Tile-only streaming: capture, encode changed tiles, send; keep the receiver informed.
+//! Streaming: capture, encode (tiles, or tiles plus an HEVC video layer), send; keep the receiver informed.
 
 use crate::link;
 use crate::session::Admitted;
 use afterscreen_transport::Connection;
 use afterscreen_capture::cursor::CursorBitmap;
 use afterscreen_capture::mutter::{CursorMode, MonitorCapture, Target};
-use afterscreen_capture::CaptureError;
+use afterscreen_capture::{CaptureError, SnapshotSink};
+use crate::gpu_path::GpuSink;
 use afterscreen_protocol::cable_score;
 use afterscreen_protocol::framing::{Frame, MessageType};
 use afterscreen_protocol::messages::*;
 use afterscreen_protocol::receiver_messages::ReceiverStats;
+use afterscreen_protocol::tile_frame::{self, TileGeometry};
+use afterscreen_protocol::wire;
 use afterscreen_tiles::{Compression, Frame as Picture, Policy, TileEncoder};
+use afterscreen_vaapi::{Device as VaDevice, DmaBufDesc, EncoderConfig, HevcEncoder};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// Constant-QP quantiser range for the video layer. Rate-controlled (CBR) HEVC moved the quantiser per
+/// 64x64 CTU, which showed as tile-sized boxes and crushed light greys; a fixed QP per picture does not.
+const START_QP: u32 = 20;
+const MIN_QP: u32 = 16;
+const MAX_QP: u32 = 34;
+
+/// Counters the HUD needs that do not belong to the encoders.
+#[derive(Default)]
+struct Extra {
+    /// Frames the capture made that were overwritten before the loop took them (Mac `drops`).
+    dropped: u64,
+    /// Time the GPU video work took (upload, convert, encode, wait): the share of wall time is the GPU %.
+    gpu_ms: f64,
+}
+
+/// Which path to take. Auto uses the hybrid path (motion through the GPU's HEVC encoder) when the
+/// receiver can decode it and the GPU can encode it, and tiles only otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PathChoice { #[default] Auto, Tile, Hybrid }
+
 pub struct StreamOptions {
+    pub path: PathChoice,
+    /// Find changed tiles on the GPU (needs DMA-BUF capture); the CPU path is the fallback.
+    pub gpu: bool,
     pub connector: String,
     pub fps: f64,
     /// Stop after this long (None: until stopped or the receiver ends the session).
@@ -60,27 +87,60 @@ impl CompressionPolicy {
 pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Result<StreamSummary, StreamError> {
     let Admitted { conn, reader, welcome } = a;
     let target = Target::parse(&opts.connector).map_err(|e| StreamError::Capture(CaptureError::DBus(e)))?;
-    let cap = MonitorCapture::start_target(target, opts.fps.clamp(24.0, 240.0) as u32, CursorMode::Metadata)?;
+    let gpu_sink: Option<Arc<GpuSink>> = if opts.gpu && std::env::var_os("AFTERSCREEN_NO_GPU").is_none() {
+        match GpuSink::new() {
+            Ok(s) => { println!("GPU tile path on {}", s.device_name()); Some(s) }
+            Err(e) => { println!("GPU tile path unavailable ({e}); using the CPU path"); None }
+        }
+    } else { None };
+    let dyn_sink: Option<Arc<dyn SnapshotSink>> = gpu_sink.clone().map(|s| s as Arc<dyn SnapshotSink>);
+    let cap = MonitorCapture::start_target_with(target, opts.fps.clamp(24.0, 240.0) as u32, CursorMode::Metadata, dyn_sink)?;
     let first = cap.next_frame(Duration::from_secs(5))?;
+    // Snapshot frames carry a token and no pixels; without one (no DMA-BUF), the CPU path runs.
+    let gpu_mode = gpu_sink.is_some() && first.token.is_some();
+    if gpu_sink.is_some() && !gpu_mode { println!("no DMA-BUF capture; using the CPU path"); }
+    let mut ref_snap: Option<usize> = None;
     let (w, h) = (first.width as i32, first.height as i32);
     let fps = opts.fps.clamp(24.0, 240.0);
 
     let local = conn.local_addr().ok().map(|s| s.ip());
     let (kind, iface) = local.map(link::kind_of).unwrap_or((LinkKind::Unsupported, None));
+
+    // The video layer: 40% of the link, 20..200 Mbps (Mac `PathPolicy.bitrate`).
+    let video_bitrate = ((opts.capacity_gbps * 0.4e9) as i64).clamp(20_000_000, 200_000_000);
+    let mut venc: Option<HevcEncoder> = None;
+    if opts.path != PathChoice::Tile {
+        if welcome.hevc_decode && welcome.hevc_main10_decode {
+            let made = VaDevice::open_intel().and_then(|d| HevcEncoder::new(Arc::new(d),
+                EncoderConfig { width: w as u32, height: h as u32, fps: fps as u32, bitrate_bps: video_bitrate as u32, qp: Some(START_QP) }));
+            match made {
+                Ok(e) => venc = Some(e),
+                Err(e) => println!("hybrid path unavailable ({e}); using tiles only"),
+            }
+        } else {
+            println!("the receiver cannot decode HEVC Main10; using tiles only");
+        }
+    }
+    let hybrid = venc.is_some();
     let config = StreamConfig {
-        path: StreamPath::Tile,
+        path: if hybrid { StreamPath::Hybrid } else { StreamPath::Tile },
         stream_pixels: PixelSize::new(w, h),
-        video: None,
+        video: hybrid.then(|| VideoLayer { codec: VideoCodec::Hevc, pixels: PixelSize::new(w, h), bitrate: video_bitrate, ten_bit: true }),
         link_kind: kind,
         test: false,
         frame_rate: fps,
     };
     conn.send(&Frame::new(MessageType::Config, encode_json(&config)));
+    // Receiver 8-bit step smoothing level: Normal, as the Windows sender starts with.
+    conn.send(&Frame::new(MessageType::Deband, vec![afterscreen_protocol::receiver_messages::Deband::Normal as u8]));
     let required = cable_score::required_gbps(Some(&config));
     if opts.verbose {
-        println!("config: tile {w}x{h} @ {fps} fps, link {kind:?} on {:?}, needs {:.2} Gbps, link measured {:.2} Gbps",
-            iface, required, opts.capacity_gbps);
+        println!("config: {} {w}x{h} @ {fps} fps, link {kind:?} on {:?}, needs {:.2} Gbps, link measured {:.2} Gbps{}",
+            if hybrid { "hybrid (HEVC Main10)" } else { "tile" }, iface, required, opts.capacity_gbps,
+            if hybrid { format!(", video {:.0} Mbps", video_bitrate as f64 / 1e6) } else { String::new() });
     }
+    let geometry = TileGeometry::new(w, h);
+    let key_requested = Arc::new(AtomicBool::new(false));
 
     // Cursor: its own connection when the receiver offers one, so a busy picture never delays it.
     let cursor_stop = Arc::new(AtomicBool::new(false));
@@ -140,13 +200,14 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
     let ended: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let rstats: Arc<Mutex<Option<ReceiverStats>>> = Arc::new(Mutex::new(None));
     {
-        let (ended, rstats, tx) = (ended.clone(), rstats.clone(), conn.sender());
+        let (ended, rstats, tx, key_req) = (ended.clone(), rstats.clone(), conn.sender(), key_requested.clone());
         let mut reader = reader;
         thread::Builder::new().name("as-read".into()).spawn(move || {
             let reason = loop {
                 match reader.next() {
                     Ok(Some(f)) => match f.kind {
                         MessageType::Ping => tx.send(&Frame::new(MessageType::Pong, f.payload)),
+                        MessageType::KeyRequest => key_req.store(true, Ordering::Relaxed),
                         MessageType::Stats => {
                             if let Ok(s) = decode_json::<ReceiverStats>(&f.payload) {
                                 *rstats.lock().unwrap() = Some(s);
@@ -168,6 +229,8 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
     let mut enc = TileEncoder::new();
     let mut metrics = crate::metrics::ProcessMetrics::new();
     let mut gated_window = 0u64;
+    let mut extra = Extra::default();
+    let mut zero_copy = std::env::var_os("AFTERSCREEN_NO_ZEROCOPY").is_none();
     // Mac PathPolicy budgets, in 64x64 tiles per frame interval (BC7 is one byte per pixel).
     let tile_bytes = 64.0 * 64.0;
     let per_frame = |gbps: f64| gbps * 1e9 / 8.0 / fps / tile_bytes;
@@ -179,6 +242,7 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
     let started = Instant::now();
     let mut last_send = Instant::now() - interval;
     let mut last_ping = Instant::now();
+    let (mut video_bytes_w, mut last_qp_check, mut gated_at_check) = (0u64, Instant::now(), 0u64);
     let mut last_stat = Instant::now();
     let (mut frame_index, mut sent, mut gated, mut captured) = (0u32, 0u64, 0u64, 0u64);
     let (mut sent_w, mut cap_w, mut enc_ms_w, mut dirty_w, mut raw_w, mut wire_w, mut n_enc) = (0u64, 0u64, 0.0f64, 0usize, 0usize, 0usize, 0u64);
@@ -193,6 +257,28 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
         if let Some(d) = opts.duration { if started.elapsed() >= d { break "duration elapsed".to_string(); } }
         if let Some(r) = ended.lock().unwrap().clone() { break r; }
         if conn.is_closed() { break format!("connection closed: {}", conn.close_reason().unwrap_or_default()); }
+
+        // Quantiser follows the link: up when the video exceeds its share of it or sends queue up, down
+        // when there is room. Fixed per picture, so no tile-sized steps.
+        if let Some(v) = venc.as_mut() {
+            let dt = last_qp_check.elapsed().as_secs_f64();
+            if dt >= 1.0 {
+                let vbps = video_bytes_w as f64 * 8.0 / dt;
+                let budget = opts.capacity_gbps * 0.4e9;
+                let q = v.qp();
+                if gated > gated_at_check || vbps > budget {
+                    v.set_qp((q + 2).min(MAX_QP));
+                } else if vbps < budget * 0.5 && q > MIN_QP {
+                    v.set_qp(q - 1);
+                }
+                if opts.verbose && v.qp() != q {
+                    println!("video qp {} -> {} (video {:.0} Mbit/s of {:.0} budget)", q, v.qp(), vbps / 1e6, budget / 1e6);
+                }
+                video_bytes_w = 0;
+                gated_at_check = gated;
+                last_qp_check = Instant::now();
+            }
+        }
 
         let now = Instant::now();
         if now.duration_since(last_ping) >= Duration::from_secs(1) {
@@ -213,7 +299,15 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
                 Err(CaptureError::NoFrame(_)) => {
                     // A still screen makes no frames: settle lossy tiles from the reference.
                     if conn.queued_frames() < 2 && conn.queued_messages() < 4 {
-                        if let Some(e) = enc.refine(frame_index, started.elapsed().as_secs_f64(), settle_limit, Compression::None) {
+                        let now_s = started.elapsed().as_secs_f64();
+                        let refined = if gpu_mode {
+                            match (ref_snap, gpu_sink.as_ref()) {
+                                (Some(rs), Some(sink)) => enc.refine_marks(now_s, settle_limit).and_then(|(g, marks)|
+                                    crate::gpu_path::encode_frame(sink, rs, &g, frame_index, &marks, Compression::None)),
+                                _ => None,
+                            }
+                        } else { enc.refine(frame_index, now_s, settle_limit, Compression::None) };
+                        if let Some(e) = refined {
                             raw_w += e.raw_bytes; wire_w += e.wire_bytes;
                             conn.send(&Frame::new(MessageType::TileFrame, e.payload));
                             frame_index = frame_index.wrapping_add(1);
@@ -221,7 +315,7 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
                             last_send = Instant::now();
                         }
                     }
-                    stats_tick(&conn, opts, &mut last_stat, &rstats, &config, required, &mut sent_w, &mut cap_w, &mut enc_ms_w, &mut dirty_w, &mut raw_w, &mut wire_w, &mut n_enc, &mut prev_retrans, &mut prev_segs, gated, &mut total_bytes, enc.lossy_tiles(), iface.as_deref(), &mut metrics, &mut gated_window);
+                    stats_tick(&conn, opts, &mut last_stat, &rstats, &config, required, &mut sent_w, &mut cap_w, &mut enc_ms_w, &mut dirty_w, &mut raw_w, &mut wire_w, &mut n_enc, &mut prev_retrans, &mut prev_segs, gated, &mut total_bytes, enc.lossy_tiles(), iface.as_deref(), &mut metrics, &mut gated_window, hybrid.then_some(video_bitrate), &mut extra);
                     continue;
                 }
                 Err(e) => break format!("capture: {e}"),
@@ -229,35 +323,120 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
         };
         captured += 1 + frame.skipped;
         cap_w += 1 + frame.skipped;
+        extra.dropped += frame.skipped;
 
         // Gate (Mac FrameGate): never queue behind a busy link; the encoder's reference stays put, so
         // what changed meanwhile is sent with the next frame.
-        let busy = conn.queued_frames() >= 2 || conn.queued_messages() >= 4;
+        // A hybrid frame is two pictures (video, then tiles), so the limits are doubled.
+        let (max_pictures, max_messages) = if hybrid { (4, 8) } else { (2, 4) };
+        let busy = conn.queued_frames() >= max_pictures || conn.queued_messages() >= max_messages;
         if busy {
+            if let (Some(tok), Some(sink)) = (frame.token, gpu_sink.as_ref()) { sink.with(|t| t.release(tok as usize)); }
             gated += 1;
             queue_was_full = true;
             thread::sleep(Duration::from_millis(2));
             continue;
         }
-        let pic = Picture::new(&frame.data, frame.width, frame.height, frame.stride);
         let t = Instant::now();
         last_send = t;
         let congested = std::mem::take(&mut queue_was_full);
         let compression = policy.next(last_raw, congested);
         let p = Policy { congested, bc7_motion_limit, settle_limit };
-        if let Some(e) = enc.encode_adaptive(&pic, frame_index, started.elapsed().as_secs_f64(), p, compression) {
-            enc_ms_w += t.elapsed().as_secs_f64() * 1000.0;
-            n_enc += 1;
-            dirty_w += e.dirty_tiles;
+        let now_s = started.elapsed().as_secs_f64();
+        let cur_snap = frame.token.map(|t| t as usize);
+        let r = match (cur_snap, gpu_sink.as_ref()) {
+            (Some(cur), Some(sink)) => {
+                // Which tiles changed: the GPU compares this snapshot with the reference one.
+                let flags = match ref_snap {
+                    None => vec![true; geometry.tile_count()],
+                    Some(rs) => match sink.with(|t| t.diff(cur, rs)) {
+                        Some(Ok(f)) => f,
+                        other => {
+                            println!("GPU diff failed ({:?}); dropping the frame", other.map(|r| r.err()));
+                            sink.with(|t| t.release(cur));
+                            continue;
+                        }
+                    },
+                };
+                // Classify without pixels, then encode what is sent: BC7 on the GPU.
+                let cls = enc.classify_external(geometry, flags, now_s, p, hybrid);
+                let tile = crate::gpu_path::encode_frame(sink, cur, &geometry, frame_index, &cls.marks, compression);
+                afterscreen_tiles::Adaptive { frame: tile, moving: cls.moving, changed: cls.changed }
+            }
+            _ => {
+                let pic = Picture::new(&frame.data, frame.width, frame.height, frame.stride);
+                enc.encode_adaptive_nocommit(&pic, frame_index, now_s, p, compression, hybrid)
+            }
+        };
+        // Video first: the tile frame that masks tiles with it must find the picture already there.
+        let mut video_sent = false;
+        if hybrid && r.moving > 0 {
+            let key = key_requested.swap(false, Ordering::Relaxed);
+            let v = venc.as_mut().expect("hybrid has an encoder");
+            let tv = Instant::now();
+            // Straight from the capture's DMA-BUF when there is one; the CPU upload is the fallback.
+            let from_dma = if zero_copy {
+                frame.dma.as_ref().map(|d| v.encode_dmabuf(&DmaBufDesc {
+                    fd: std::os::fd::AsRawFd::as_raw_fd(&d.fd), id: d.id, width: frame.width as u32, height: frame.height as u32,
+                    stride: d.stride, offset: d.offset, size: d.size, modifier: d.modifier,
+                }, key))
+            } else { None };
+            let vf = match from_dma {
+                Some(Ok(f)) => f,
+                other => {
+                    if let Some(Err(e)) = other {
+                        println!("DMA-BUF import failed ({e}); copying through the CPU from now on");
+                        zero_copy = false;
+                    }
+                    let r = match (cur_snap, gpu_sink.as_ref()) {
+                        (Some(cur), Some(sink)) => sink.with(|t| v.encode(t.pixels(cur), frame.stride, key)).expect("tiler"),
+                        _ => v.encode(&frame.data, frame.stride, key),
+                    };
+                    match r {
+                        Ok(f) => f,
+                        Err(e) => break format!("video encode: {e}"),
+                    }
+                }
+            };
+            if vf.keyframe {
+                let sets = v.parameter_sets();
+                let refs: Vec<&[u8]> = sets.iter().map(|x| x.as_slice()).collect();
+                conn.send(&Frame::new(MessageType::VideoParams, wire::video_params(VideoCodec::Hevc, &refs)));
+            }
+            extra.gpu_ms += tv.elapsed().as_secs_f64() * 1000.0;
+            video_bytes_w += vf.avcc.len() as u64;
+            conn.send(&Frame::new(MessageType::VideoFrame, wire::video_frame(vf.keyframe, &vf.avcc)));
+            video_sent = true;
+        }
+        let mut sent_something = video_sent;
+        let changed_tiles = r.changed;
+        if let Some(e) = r.frame {
             raw_w += e.raw_bytes;
             wire_w += e.wire_bytes;
             last_raw = e.raw_bytes;
             conn.send(&Frame::new(MessageType::TileFrame, e.payload));
+            sent_something = true;
+        } else if video_sent {
+            // The video frame is shown by a tile frame; nothing to add, so it only presents.
+            conn.send(&Frame::new(MessageType::TileFrame, tile_frame::empty(frame_index, &geometry)));
+        }
+        // The reference becomes this capture, without a copy.
+        match (cur_snap, gpu_sink.as_ref()) {
+            (Some(cur), Some(sink)) => {
+                enc.end_external();
+                if let Some(old) = ref_snap.replace(cur) { sink.with(|t| t.release(old)); }
+            }
+            _ => enc.adopt(frame.data, frame.stride),
+        }
+        if sent_something {
+            dirty_w += changed_tiles;
+            enc_ms_w += t.elapsed().as_secs_f64() * 1000.0;
+            n_enc += 1;
             frame_index = frame_index.wrapping_add(1);
             sent += 1;
             sent_w += 1;
         }
-        stats_tick(&conn, opts, &mut last_stat, &rstats, &config, required, &mut sent_w, &mut cap_w, &mut enc_ms_w, &mut dirty_w, &mut raw_w, &mut wire_w, &mut n_enc, &mut prev_retrans, &mut prev_segs, gated, &mut total_bytes, enc.lossy_tiles(), iface.as_deref(), &mut metrics, &mut gated_window);
+        stats_tick(&conn, opts, &mut last_stat, &rstats, &config, required, &mut sent_w, &mut cap_w, &mut enc_ms_w, &mut dirty_w, &mut raw_w, &mut wire_w, &mut n_enc, &mut prev_retrans, &mut prev_segs, gated, &mut total_bytes, enc.lossy_tiles(), iface.as_deref(), &mut metrics, &mut gated_window, hybrid.then_some(video_bitrate), &mut extra);
     };
 
     cursor_stop.store(true, Ordering::Relaxed);
@@ -274,7 +453,7 @@ fn stats_tick(
     conn: &Connection, opts: &StreamOptions, last: &mut Instant, rstats: &Arc<Mutex<Option<ReceiverStats>>>,
     config: &StreamConfig, required: f64,
     sent_w: &mut u64, cap_w: &mut u64, enc_ms: &mut f64, dirty: &mut usize, raw: &mut usize, wire: &mut usize,
-    n_enc: &mut u64, prev_retrans: &mut u32, prev_segs: &mut u32, gated: u64, total: &mut u64, lossy: usize, iface: Option<&str>, metrics: &mut crate::metrics::ProcessMetrics, gated_window: &mut u64,
+    n_enc: &mut u64, prev_retrans: &mut u32, prev_segs: &mut u32, gated: u64, total: &mut u64, lossy: usize, iface: Option<&str>, metrics: &mut crate::metrics::ProcessMetrics, gated_window: &mut u64, video_target: Option<i64>, extra: &mut Extra,
 ) {
     let dt = last.elapsed().as_secs_f64();
     if dt < 1.0 { return; }
@@ -307,10 +486,14 @@ fn stats_tick(
         capture_fps: *cap_w as f64 / dt,
         sent_fps: *sent_w as f64 / dt,
         dirty_percent: *dirty as f64 / n / total_tiles.max(1) as f64 * 100.0,
-        compression_ratio: if *wire > 0 { *raw as f64 / *wire as f64 } else { 1.0 },
+        // 0 = no tile data this second; the HUD then shows a dash.
+        compression_ratio: if *wire > 0 && *raw > 0 { *raw as f64 / *wire as f64 } else { 0.0 },
         encode_ms: *enc_ms / n,
         lossy_tiles: lossy as i32,
-        dropped_per_minute: (gated.saturating_sub(*gated_window) as f64 / dt * 60.0).round() as i32,
+        // The receiver reads a missing value as "the video encoder failed, tiles instead".
+        video_bitrate: video_target,
+        dropped_per_minute: (extra.dropped as f64 / dt * 60.0).round() as i32,
+        gpu_percent: (extra.gpu_ms / (dt * 1000.0) * 100.0).clamp(0.0, 100.0),
         cpu_percent: cpu,
         memory_bytes: mem,
         ..Default::default()
@@ -318,11 +501,13 @@ fn stats_tick(
     conn.send(&Frame::new(MessageType::SenderStats, encode_json(&stats)));
     if opts.verbose {
         let r = rstats.lock().unwrap().clone();
-        println!("cap {:5.1} fps  sent {:5.1} fps  enc {:5.1} ms  dirty {:5.1}%  {:6.1} Mbit/s  cpu {:.0}%  rtt {:.2} ms  retrans {:.2}%  gated {}  lossy {}{}",
-            stats.capture_fps, stats.sent_fps, stats.encode_ms, stats.dirty_percent, bps / 1e6, cpu, rtt_ms, retrans_pct, gated, lossy,
+        println!("cap {:5.1} fps  sent {:5.1} fps  enc {:5.1} ms  dirty {:5.1}%  {:6.1} Mbit/s  cpu {:.0}%  gpu {:.0}%  drop {}/min  rtt {:.2} ms  retrans {:.2}%  gated {}  lossy {}{}",
+            stats.capture_fps, stats.sent_fps, stats.encode_ms, stats.dirty_percent, bps / 1e6, cpu, stats.gpu_percent, stats.dropped_per_minute, rtt_ms, retrans_pct, gated, lossy,
             r.map(|r| format!("  | recv {:.1} fps, shown {:.1} fps, upload {:.1} ms", r.received_fps, r.displayed_fps, r.upload_ms)).unwrap_or_default());
     }
     *gated_window = gated;
+    extra.dropped = 0;
+    extra.gpu_ms = 0.0;
     *sent_w = 0; *cap_w = 0; *enc_ms = 0.0; *dirty = 0; *raw = 0; *wire = 0; *n_enc = 0;
 }
 

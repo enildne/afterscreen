@@ -1,0 +1,15 @@
+[package]
+name = "afterscreen-gpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ash = "0.38"
+naga = { version = "26", features = ["wgsl-in", "spv-out"] }
+thiserror.workspace = true
+libc = "0.2"
+
+[dev-dependencies]
+afterscreen-tiles = { path = "../afterscreen-tiles" }
+afterscreen-protocol = { path = "../afterscreen-protocol" }

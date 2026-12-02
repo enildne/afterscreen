@@ -39,6 +39,60 @@ impl ProcessMetrics {
     }
 }
 
+/// CPU share per thread group (threads grouped by name without trailing digits), since the last sample.
+pub struct ThreadCpu {
+    last: std::collections::HashMap<u64, (String, f64)>,
+    wall: Instant,
+}
+
+fn tick_secs() -> f64 { 1.0 / unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64 }
+
+impl Default for ThreadCpu {
+    fn default() -> Self { Self::new() }
+}
+
+impl ThreadCpu {
+    pub fn new() -> Self {
+        let mut t = Self { last: Default::default(), wall: Instant::now() };
+        t.read();
+        t
+    }
+
+    fn read(&mut self) -> std::collections::HashMap<u64, (String, f64)> {
+        let mut now = std::collections::HashMap::new();
+        if let Ok(dir) = std::fs::read_dir("/proc/self/task") {
+            for e in dir.flatten() {
+                let Some(tid) = e.file_name().to_str().and_then(|s| s.parse::<u64>().ok()) else { continue };
+                let Ok(stat) = std::fs::read_to_string(e.path().join("stat")) else { continue };
+                // "pid (comm) state ..." : comm may contain spaces, so cut at the last ')'.
+                let (Some(open), Some(close)) = (stat.find('('), stat.rfind(')')) else { continue };
+                let comm = stat[open + 1..close].to_string();
+                let f: Vec<&str> = stat[close + 2..].split_whitespace().collect();
+                let (ut, st): (f64, f64) = (f.get(11).and_then(|v| v.parse().ok()).unwrap_or(0.0), f.get(12).and_then(|v| v.parse().ok()).unwrap_or(0.0));
+                now.insert(tid, (comm, (ut + st) * tick_secs()));
+            }
+        }
+        now
+    }
+
+    /// (group name, CPU %) sorted by CPU, highest first.
+    pub fn sample(&mut self) -> Vec<(String, f64)> {
+        let now = self.read();
+        let dt = self.wall.elapsed().as_secs_f64().max(0.001);
+        let mut groups: std::collections::BTreeMap<String, f64> = Default::default();
+        for (tid, (comm, cpu)) in &now {
+            let prev = self.last.get(tid).map(|(_, c)| *c).unwrap_or(0.0);
+            let name = comm.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-').to_string();
+            *groups.entry(name).or_default() += (cpu - prev).max(0.0) / dt * 100.0;
+        }
+        self.last = now;
+        self.wall = Instant::now();
+        let mut v: Vec<_> = groups.into_iter().collect();
+        v.sort_by(|a, b| b.1.total_cmp(&a.1));
+        v
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

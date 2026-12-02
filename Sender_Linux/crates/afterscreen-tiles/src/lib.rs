@@ -3,7 +3,7 @@
 pub mod bc;
 pub mod encoder;
 
-pub use encoder::{encode_marks, Compression, EncodedTileFrame, Motion, Policy, TileEncoder};
+pub use encoder::{encode_marks, encode_plan_cpu, finish_frame, plan_marks, Adaptive, Classified, Compression, Plan, EncodedTileFrame, Motion, Policy, TileEncoder};
 
 /// A packed or strided BGRA/BGRx picture.
 #[derive(Clone, Copy)]

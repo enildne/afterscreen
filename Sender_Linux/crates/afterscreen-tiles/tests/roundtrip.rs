@@ -171,3 +171,60 @@ mod policy {
         assert!((d - 0.06).abs() < 1e-9, "{d}");
     }
 }
+
+mod hybrid {
+    use afterscreen_tiles::{Compression, Frame, Policy, TileEncoder};
+    const P: Policy = Policy { congested: false, bc7_motion_limit: 0, settle_limit: usize::MAX };
+    fn flat(w: usize, h: usize, v: u8) -> Vec<u8> { (0..w * h).flat_map(|_| [v, v, v, 255]).collect() }
+
+    /// Formats of the runs in a TileFrame payload as (bc7 tiles, bc1 tiles, video tiles).
+    fn formats(payload: &[u8]) -> (usize, usize, usize) {
+        let n = u16::from_le_bytes([payload[10], payload[11]]) as usize;
+        let (mut a, mut b, mut c) = (0, 0, 0);
+        for i in 0..n {
+            let o = 12 + i * 8;
+            let count = u16::from_le_bytes([payload[o + 4], payload[o + 5]]) as usize;
+            match payload[o + 6] { 0 => a += count, 1 => b += count, _ => c += count }
+        }
+        (a, b, c)
+    }
+
+    #[test]
+    fn motion_goes_to_video_runs_without_data_then_settles_to_bc7() {
+        let (w, h) = (64, 64);
+        let mut a = flat(w, h, 10);
+        let mut enc = TileEncoder::new();
+        enc.encode_adaptive_ex(&Frame::packed(&a, w, h), 0, 0.0, P, Compression::None, true);
+        a[0] = 99;
+        let r = enc.encode_adaptive_ex(&Frame::packed(&a, w, h), 1, 5.0, P, Compression::None, true);
+        assert_eq!((r.moving, formats(&r.frame.unwrap().payload)), (0, (1, 0, 0))); // still change: BC7
+        a[4] = 77;
+        let r = enc.encode_adaptive_ex(&Frame::packed(&a, w, h), 2, 5.02, P, Compression::None, true);
+        assert_eq!(r.moving, 1);
+        let f = r.frame.unwrap();
+        assert_eq!(formats(&f.payload), (0, 0, 1)); // a video run
+        assert_eq!(f.raw_bytes, 0); // carries no tile data
+        // Changes again: still on video, so no new run, but a video frame is still needed.
+        a[8] = 55;
+        let r = enc.encode_adaptive_ex(&Frame::packed(&a, w, h), 3, 5.04, P, Compression::None, true);
+        assert_eq!(r.moving, 1);
+        assert!(r.frame.is_none());
+        // Still for the settle delay: BC7 takes the tile back from the video layer.
+        let e = enc.refine(4, 5.3, usize::MAX, Compression::None).unwrap();
+        assert_eq!(formats(&e.payload), (1, 0, 0));
+        assert!(enc.refine(5, 9.0, usize::MAX, Compression::None).is_none());
+    }
+
+    #[test]
+    fn big_still_change_goes_by_video() {
+        let (w, h) = (256, 64); // 4 tiles
+        let mut a = flat(w, h, 10);
+        let mut enc = TileEncoder::new();
+        let p = Policy { settle_limit: 2, ..P };
+        enc.encode_adaptive_ex(&Frame::packed(&a, w, h), 0, 0.0, p, Compression::None, true);
+        for px in a.chunks_exact_mut(4) { px[0] = 200; } // everything changes after a long pause
+        let r = enc.encode_adaptive_ex(&Frame::packed(&a, w, h), 1, 9.0, p, Compression::None, true);
+        assert_eq!(r.moving, 4);
+        assert_eq!(formats(&r.frame.unwrap().payload), (0, 0, 4));
+    }
+}

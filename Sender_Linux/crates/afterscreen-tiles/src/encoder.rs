@@ -36,12 +36,17 @@ pub struct EncodedTileFrame {
 
 pub struct TileEncoder {
     reference: Vec<u8>,
+    /// Bytes per row of `reference` (a frame handed over by `adopt` keeps the capture's stride).
+    ref_stride: usize,
     ref_valid: bool,
     geometry: Option<TileGeometry>,
     changed: Vec<bool>,
     pub motion: Motion,
     /// Time of the last `probe`, in milliseconds.
     pub last_probe_ms: f64,
+    /// Few threads for change detection: it is memory-bound and short, so many threads only add spinning
+    /// (measured: 2 threads cost 27% CPU for 3 ms, 32 threads 79% for 1.3 ms).
+    probe_pool: rayon::ThreadPool,
     // Adaptive policy state (Mac `TileEncoder`).
     last_change: Vec<f64>,
     last_frame: Vec<u64>,
@@ -49,6 +54,25 @@ pub struct TileEncoder {
     encodes: u64,
     last_encode: f64,
     last_congested: bool,
+    /// Tiles the receiver shows from the video layer (masked until they settle to BC7).
+    on_video: Vec<bool>,
+}
+
+/// What `classify_external` decided.
+pub struct Classified {
+    pub marks: Vec<u8>,
+    pub moving: usize,
+    pub changed: usize,
+}
+
+/// Result of an adaptive encode.
+pub struct Adaptive {
+    pub frame: Option<EncodedTileFrame>,
+    /// Tiles this frame that the video layer carries (new or still masked). A video frame is
+    /// needed when this is not zero; it must go out before the tile frame.
+    pub moving: usize,
+    /// Tiles that differ from the reference this frame, whoever carries them (what the HUD calls blocks).
+    pub changed: usize,
 }
 
 /// Seconds: a tile changing again within this long is "moving".
@@ -77,14 +101,18 @@ impl Default for TileEncoder {
 
 impl TileEncoder {
     pub fn new() -> Self {
-        Self { reference: vec![], ref_valid: false, geometry: None, changed: vec![], motion: Motion::Bc7, last_probe_ms: 0.0,
-            last_change: vec![], last_frame: vec![], lossy: vec![], encodes: 0, last_encode: f64::NEG_INFINITY, last_congested: false }
+        let n = std::env::var("AFTERSCREEN_PROBE_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(3usize).max(1);
+        let probe_pool = rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("as-probe-{i}"))
+            .build().expect("probe thread pool");
+        Self { probe_pool, reference: vec![], ref_stride: 0, ref_valid: false, geometry: None, changed: vec![], motion: Motion::Bc7, last_probe_ms: 0.0,
+            last_change: vec![], last_frame: vec![], lossy: vec![], encodes: 0, last_encode: f64::NEG_INFINITY, last_congested: false, on_video: vec![] }
     }
 
     pub fn reset(&mut self) {
         self.ref_valid = false;
         self.last_change.clear();
         self.lossy.clear();
+        self.on_video.clear();
     }
 
     /// Tiles the receiver currently shows as BC1 (lossy).
@@ -101,6 +129,7 @@ impl TileEncoder {
             self.last_change = vec![f64::NEG_INFINITY; n];
             self.last_frame = vec![0; n];
             self.lossy = vec![false; n];
+            self.on_video = vec![false; n];
         }
     }
 
@@ -109,10 +138,35 @@ impl TileEncoder {
     /// that have been still for `SETTLE_DELAY` are sent again as BC7. `now` is monotonic seconds.
     pub fn encode_adaptive(&mut self, f: &Frame, frame_index: u32, now: f64, p: Policy, compression: Compression)
         -> Option<EncodedTileFrame> {
+        self.encode_adaptive_ex(f, frame_index, now, p, compression, false).frame
+    }
+
+    /// As `encode_adaptive`; with `video`, tiles in motion are carried by the video layer instead of
+    /// BC1 (a run marks them, no data), and stay masked until they have been still for `SETTLE_DELAY`.
+    pub fn encode_adaptive_ex(&mut self, f: &Frame, frame_index: u32, now: f64, p: Policy, compression: Compression, video: bool)
+        -> Adaptive {
+        let out = self.encode_adaptive_nocommit(f, frame_index, now, p, compression, video);
+        self.commit(f);
+        out
+    }
+
+    /// As `encode_adaptive_ex`, but the reference is not advanced: the caller then hands the frame's
+    /// buffer over with `adopt`, which avoids copying the picture.
+    pub fn encode_adaptive_nocommit(&mut self, f: &Frame, frame_index: u32, now: f64, p: Policy, compression: Compression, video: bool)
+        -> Adaptive {
         let force_all = !self.ref_valid || self.geometry != Some(TileGeometry::new(f.width as i32, f.height as i32));
         if self.changed.is_empty() || force_all {
             self.probe(f);
         }
+        let g = self.geometry.unwrap();
+        let (marks, moving_count, changed_count) = self.classify(now, p, video, force_all);
+        let out = encode_marks(f, &g, frame_index, &marks, compression);
+        Adaptive { frame: out, moving: moving_count, changed: changed_count }
+    }
+
+    /// Decide what to send for each tile this frame: marks (0 clean, else format + 1), how many tiles the
+    /// video layer carries, how many differ from the reference. Needs `self.changed` and no pixels.
+    fn classify(&mut self, now: f64, p: Policy, video: bool, force_all: bool) -> (Vec<u8>, usize, usize) {
         let g = self.geometry.unwrap();
         let n = g.tile_count();
         self.ensure_state(n);
@@ -122,10 +176,12 @@ impl TileEncoder {
         self.last_encode = now;
         self.last_congested = p.congested || force_all;
 
+        let changed_count = self.changed.iter().filter(|&&c| c).count();
         const BC7: u8 = TileFormat::Bc7 as u8 + 1;
         const BC1: u8 = TileFormat::Bc1 as u8 + 1;
+        const VIDEO: u8 = TileFormat::Video as u8 + 1;
         let mut marks = vec![0u8; n];
-        let (mut moving, mut settling) = (Vec::new(), 0usize);
+        let (mut moving, mut still, mut settling) = (Vec::new(), Vec::new(), 0usize);
         for t in 0..n {
             if self.changed[t] {
                 let since = now - self.last_change[t];
@@ -133,26 +189,98 @@ impl TileEncoder {
                     || (p.congested && self.last_frame[t] + 1 == self.encodes && since < window));
                 self.last_change[t] = now;
                 self.last_frame[t] = self.encodes;
-                if in_motion { moving.push(t); } else { self.lossy[t] = false; marks[t] = BC7; }
+                if in_motion { moving.push(t); } else { still.push(t); }
             } else if self.lossy[t] && now - self.last_change[t] >= SETTLE_DELAY && settling < p.settle_limit {
                 settling += 1;
                 marks[t] = BC7; // unchanged: the picture equals the reference
                 self.lossy[t] = false;
+                self.on_video[t] = false;
             }
         }
-        let sharp = moving.len() <= p.bc7_motion_limit;
-        for t in moving {
-            self.lossy[t] = !sharp;
-            marks[t] = if sharp { BC7 } else { BC1 };
+        // A large change after stillness would flood the link as BC7: the video layer takes it.
+        let via_video = video && !force_all && still.len() > p.settle_limit;
+        for t in still {
+            if via_video {
+                moving.push(t);
+            } else {
+                self.lossy[t] = false;
+                self.on_video[t] = false;
+                marks[t] = BC7;
+            }
         }
-        let out = encode_marks(f, &g, frame_index, &marks, compression);
-        self.commit(f);
-        out
+        let moving_count = if video { moving.len() } else { 0 };
+        if video {
+            for t in moving {
+                if !self.on_video[t] {
+                    marks[t] = VIDEO;
+                    self.on_video[t] = true;
+                }
+                self.lossy[t] = true;
+            }
+        } else {
+            let sharp = moving.len() <= p.bc7_motion_limit;
+            for t in moving {
+                self.lossy[t] = !sharp;
+                marks[t] = if sharp { BC7 } else { BC1 };
+            }
+        }
+        (marks, moving_count, changed_count)
+    }
+
+    /// Classification with change flags computed elsewhere (the GPU), without any pixels. The caller then
+    /// encodes `marks` (see `plan_marks`) and calls `end_external`.
+    pub fn classify_external(&mut self, g: TileGeometry, flags: Vec<bool>, now: f64, p: Policy, video: bool) -> Classified {
+        let first = !self.ref_valid || self.geometry != Some(g);
+        self.geometry = Some(g);
+        self.changed = if first { vec![true; g.tile_count()] } else { flags };
+        let (marks, moving, changed) = self.classify(now, p, video, first);
+        Classified { marks, moving, changed }
+    }
+
+    /// Use change flags computed elsewhere (the GPU) for the next `encode_adaptive_nocommit`. Pair it with
+    /// `end_external`; the reference picture then lives outside this encoder.
+    pub fn begin_external(&mut self, g: TileGeometry, flags: Vec<bool>) {
+        self.geometry = Some(g);
+        self.changed = flags;
+    }
+
+    /// The frame just encoded is now the reference (held by the caller). Replaces `adopt`.
+    pub fn end_external(&mut self) {
+        self.ref_valid = true;
+        self.changed.clear();
+    }
+
+    /// Whether a reference picture exists (false until the first frame went through).
+    pub fn has_reference(&self) -> bool { self.ref_valid }
+
+    /// The reference becomes this picture, taken over without a copy. Call it after
+    /// `encode_adaptive_nocommit` (the buffer is owned, so nothing else can change it).
+    pub fn adopt(&mut self, data: Vec<u8>, stride: usize) {
+        self.reference = data;
+        self.ref_stride = stride;
+        self.ref_valid = true;
+        self.changed.clear();
     }
 
     /// Settle lossy tiles that have been still long enough, without a new capture: the reference holds
     /// exactly what the receiver was last sent for them. `None` when nothing is due.
     pub fn refine(&mut self, frame_index: u32, now: f64, settle_limit: usize, compression: Compression) -> Option<EncodedTileFrame> {
+        let (w, h) = (self.geometry?.width as usize, self.geometry?.height as usize);
+        let reference = std::mem::take(&mut self.reference);
+        let out = self.refine_from(&Frame::new(&reference, w, h, self.ref_stride), frame_index, now, settle_limit, compression);
+        self.reference = reference;
+        out
+    }
+
+    /// As `refine`, with the reference picture held by the caller (the GPU snapshot).
+    pub fn refine_from(&mut self, reference: &Frame, frame_index: u32, now: f64, settle_limit: usize, compression: Compression) -> Option<EncodedTileFrame> {
+        let (g, marks) = self.refine_marks(now, settle_limit)?;
+        encode_marks(reference, &g, frame_index, &marks, compression)
+    }
+
+    /// Pick the lossy tiles that have been still long enough and mark them for BC7. The caller encodes
+    /// them from the reference picture (on the CPU or the GPU). `None` when nothing is due.
+    pub fn refine_marks(&mut self, now: f64, settle_limit: usize) -> Option<(TileGeometry, Vec<u8>)> {
         let g = self.geometry?;
         if !self.ref_valid || self.lossy.len() != g.tile_count() { return None; }
         let mut marks = vec![0u8; g.tile_count()];
@@ -162,12 +290,11 @@ impl TileEncoder {
             if self.lossy[t] && now - self.last_change[t] >= SETTLE_DELAY {
                 marks[t] = TileFormat::Bc7 as u8 + 1;
                 self.lossy[t] = false;
+                self.on_video[t] = false;
                 count += 1;
             }
         }
-        if count == 0 { return None; }
-        let (w, h) = (g.width as usize, g.height as usize);
-        encode_marks(&Frame::packed(&self.reference, w, h), &g, frame_index, &marks, compression)
+        (count > 0).then_some((g, marks))
     }
 
     /// Which tiles differ from the reference (RGB only; alpha is not meaningful). The first frame, or
@@ -190,11 +317,14 @@ impl TileEncoder {
         let tp = g.tile_pixels() as usize;
         let tx = g.tiles_x() as usize;
         let reference = &self.reference;
+        let ref_stride = self.ref_stride;
         let mut changed = vec![false; n];
-        changed.par_chunks_mut(tx).enumerate().for_each(|(ty, row)| {
-            for (x, c) in row.iter_mut().enumerate() {
-                *c = tile_changed(f, reference, x * tp, ty * tp, tp);
-            }
+        self.probe_pool.install(|| {
+            changed.par_chunks_mut(tx).enumerate().for_each(|(ty, row)| {
+                for (x, c) in row.iter_mut().enumerate() {
+                    *c = tile_changed(f, reference, ref_stride, x * tp, ty * tp, tp);
+                }
+            });
         });
         self.changed = changed;
         &self.changed
@@ -221,8 +351,9 @@ impl TileEncoder {
     fn commit(&mut self, f: &Frame) {
         let g = self.geometry.unwrap();
         let rowb = f.width * 4;
-        if !self.ref_valid || self.reference.len() != rowb * f.height {
+        if !self.ref_valid || self.reference.len() < self.ref_stride * (f.height - 1) + rowb || self.ref_stride < rowb {
             self.reference = vec![0; rowb * f.height];
+            self.ref_stride = rowb;
             for y in 0..f.height {
                 self.reference[y * rowb..(y + 1) * rowb].copy_from_slice(f.row(y));
             }
@@ -230,12 +361,13 @@ impl TileEncoder {
         } else {
             let tp = g.tile_pixels() as usize;
             let tx = g.tiles_x() as usize;
+            let rs = self.ref_stride;
             for (t, &c) in self.changed.iter().enumerate() {
                 if !c { continue; }
                 let (x0, y0) = ((t % tx) * tp, (t / tx) * tp);
                 let (x1, y1) = ((x0 + tp).min(f.width), (y0 + tp).min(f.height));
                 for y in y0..y1 {
-                    self.reference[y * rowb + x0 * 4..y * rowb + x1 * 4].copy_from_slice(&f.row(y)[x0 * 4..x1 * 4]);
+                    self.reference[y * rs + x0 * 4..y * rs + x1 * 4].copy_from_slice(&f.row(y)[x0 * 4..x1 * 4]);
                 }
             }
         }
@@ -243,24 +375,38 @@ impl TileEncoder {
     }
 }
 
-fn tile_changed(f: &Frame, reference: &[u8], x0: usize, y0: usize, tp: usize) -> bool {
+fn tile_changed(f: &Frame, reference: &[u8], ref_stride: usize, x0: usize, y0: usize, tp: usize) -> bool {
     let (x1, y1) = ((x0 + tp).min(f.width), (y0 + tp).min(f.height));
-    let rowb = f.width * 4;
     for y in y0..y1 {
         let cur = &f.row(y)[x0 * 4..x1 * 4];
-        let prev = &reference[y * rowb + x0 * 4..y * rowb + x1 * 4];
-        if cur != prev {
-            // Bytes differ; ignore alpha-only differences.
-            if cur.chunks_exact(4).zip(prev.chunks_exact(4)).any(|(a, b)| a[..3] != b[..3]) {
-                return true;
-            }
+        let prev = &reference[y * ref_stride + x0 * 4..y * ref_stride + x1 * 4];
+        // Whole rows that are byte-equal are the common case; otherwise look at colour only (alpha is
+        // not meaningful): one masked 32-bit compare per pixel.
+        if cur != prev && rgb_differs(cur, prev) {
+            return true;
         }
     }
     false
 }
 
-/// Encode the tiles named by `marks` (0 clean, else format + 1) into a TileFrame payload.
-pub fn encode_marks(f: &Frame, g: &TileGeometry, frame_index: u32, marks: &[u8], compression: Compression) -> Option<EncodedTileFrame> {
+#[inline]
+fn rgb_differs(a: &[u8], b: &[u8]) -> bool {
+    a.chunks_exact(4).zip(b.chunks_exact(4)).any(|(x, y)| {
+        (u32::from_le_bytes([x[0], x[1], x[2], x[3]]) ^ u32::from_le_bytes([y[0], y[1], y[2], y[3]])) & 0x00ff_ffff != 0
+    })
+}
+
+/// Where each run's data goes in the frame's data block.
+pub struct Plan {
+    pub runs: Vec<TileRun>,
+    /// Byte offset of each run's data (video runs carry none).
+    pub offsets: Vec<usize>,
+    pub total: usize,
+    pub dirty: usize,
+}
+
+/// Runs and data layout for the tiles named by `marks` (0 clean, else format + 1). `None`: nothing to send.
+pub fn plan_marks(g: &TileGeometry, marks: &[u8]) -> Option<Plan> {
     let runs = TileRun::from_marks(marks, g);
     if runs.is_empty() {
         return None;
@@ -272,32 +418,48 @@ pub fn encode_marks(f: &Frame, g: &TileGeometry, frame_index: u32, marks: &[u8],
         offsets.push(total);
         total += r.bytes(g);
     }
-    let mut raw = vec![0u8; total];
+    Some(Plan { runs, offsets, total, dirty })
+}
+
+/// Encode a plan's runs on the CPU, in parallel.
+pub fn encode_plan_cpu(f: &Frame, g: &TileGeometry, plan: &Plan) -> Vec<u8> {
+    let mut raw = vec![0u8; plan.total];
     // Split `raw` into one disjoint slice per run, then encode the runs in parallel.
-    let mut slices: Vec<&mut [u8]> = Vec::with_capacity(runs.len());
+    let mut slices: Vec<&mut [u8]> = Vec::with_capacity(plan.runs.len());
     let mut rest = raw.as_mut_slice();
-    for r in &runs {
+    for r in &plan.runs {
         let (a, b) = rest.split_at_mut(r.bytes(g));
         slices.push(a);
         rest = b;
     }
-    let t0 = std::time::Instant::now();
-    runs.par_iter().zip(slices.into_par_iter()).for_each(|(run, dst)| encode_run(f, g, run, dst));
-    let blocks_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    plan.runs.par_iter().zip(slices.into_par_iter()).for_each(|(run, dst)| encode_run(f, g, run, dst));
+    raw
+}
 
+/// Pack encoded run data (stored or LZ4) into the TileFrame payload.
+pub fn finish_frame(g: &TileGeometry, frame_index: u32, plan: &Plan, raw: &[u8], compression: Compression, blocks_ms: f64) -> EncodedTileFrame {
     let t1 = std::time::Instant::now();
-    let (chunks, data) = pack(&raw, compression);
+    let (chunks, data) = pack(raw, compression);
     let pack_ms = t1.elapsed().as_secs_f64() * 1000.0;
     let wire: usize = chunks.iter().map(|&(r, l)| if l == 0 { r } else { l } as usize).sum();
-    Some(EncodedTileFrame {
-        payload: tf::encode(frame_index, g, &runs, &chunks, &data),
-        dirty_tiles: dirty,
+    EncodedTileFrame {
+        payload: tf::encode(frame_index, g, &plan.runs, &chunks, &data),
+        dirty_tiles: plan.dirty,
         total_tiles: g.tile_count(),
         raw_bytes: raw.len(),
         wire_bytes: wire,
         blocks_ms,
         pack_ms,
-    })
+    }
+}
+
+/// Encode the tiles named by `marks` (0 clean, else format + 1) into a TileFrame payload.
+pub fn encode_marks(f: &Frame, g: &TileGeometry, frame_index: u32, marks: &[u8], compression: Compression) -> Option<EncodedTileFrame> {
+    let plan = plan_marks(g, marks)?;
+    let t0 = std::time::Instant::now();
+    let raw = encode_plan_cpu(f, g, &plan);
+    let blocks_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    Some(finish_frame(g, frame_index, &plan, &raw, compression, blocks_ms))
 }
 
 fn encode_run(f: &Frame, g: &TileGeometry, run: &TileRun, dst: &mut [u8]) {

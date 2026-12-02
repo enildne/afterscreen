@@ -99,12 +99,11 @@ pub fn encode_bc7_block(px: &[Px; 16]) -> [u8; 16] {
         let d = [e1[0] as i32 - e0[0] as i32, e1[1] as i32 - e0[1] as i32, e1[2] as i32 - e0[2] as i32];
         let denom = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
         if denom != 0 {
-            // t = dot * 64 / denom, with one reciprocal instead of 16 divisions.
-            let recip = (64i64 << 20) / denom as i64;
+            // t = dot * 64 / denom by integer division, clamped to 0..=64. The GPU shader does exactly this.
             for (i, p) in px.iter().enumerate() {
                 let dot = (p[0] as i32 - e0[0] as i32) * d[0] + (p[1] as i32 - e0[1] as i32) * d[1]
                     + (p[2] as i32 - e0[2] as i32) * d[2];
-                let t = ((dot as i64 * recip) >> 20).clamp(0, 64) as usize;
+                let t = if dot <= 0 { 0 } else { ((dot * 64) / denom).min(64) } as usize;
                 idx[i] = IDX_LUT[t];
             }
         }
