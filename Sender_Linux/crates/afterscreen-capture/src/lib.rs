@@ -1,5 +1,6 @@
 //! Screen capture. Linux/GNOME: Mutter's ScreenCast D-Bus API for the stream, PipeWire for the frames.
 
+pub mod audio;
 pub mod cursor;
 pub mod mutter;
 

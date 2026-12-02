@@ -24,8 +24,8 @@ Everything below was run on that setup; nothing else is verified. See `docs/NEXT
 | Receiver language | sends `korean` by default so the receiver's UI follows it (`--language english|off` to change); the receiver reads only `english` / `korean` |
 | Quality notice | sent when the video quantiser had to rise a lot for 5 s (Mac rule), at most every 10 min |
 | Browser UI (`afterscreen ui`) | choose receiver, connect/disconnect, live statistics, pairing code, settings (local page, token-protected) |
-| Tray icon (`afterscreen-tray`) | first version, not hand-tested |
-| Sound | not done |
+| Tray icon (`afterscreen-tray`) | front end of the web page's server: starts `afterscreen ui` if none runs (and takes it down on Quit; a server that was already running stays), shows the state as icon and tooltip, menu: open the web page, start (one receiver) or choose one (several) / stop streaming, quit. `--open` opens the page at start. Checked over D-Bus (icon, tooltip, menu, stop and start) on GNOME with the AppIndicator extension |
+| Sound | opt-in (`--sound on`, or the web page checkbox, switchable while streaming): the default output's PipeWire monitor, 48 kHz stereo, 10 ms packets paced on the cursor channel; this PC's output is muted meanwhile and restored (also after a crash, at the next start). The receiver keeps its own volume |
 
 Measured (full-screen video, 2880x1620 at 60 fps, wired): CPU 141% at the start of the CPU work, 6% now.
 Sent and shown at 55-60 fps.

@@ -61,7 +61,7 @@ pre{margin:0;max-height:220px;overflow:auto;font:12px/1.4 ui-monospace,monospace
 </div>
 
 <div class="card">
-  <h2>설정 <span class="sub">(밝기 따라가기는 바로, 나머지는 다음 연결부터 적용)</span></h2>
+  <h2>설정 <span class="sub">(밝기 따라가기·소리는 바로, 나머지는 다음 연결부터 적용)</span></h2>
   <div class="form">
     <label for="display">화면</label>
     <select id="display"><option value="extend">확장 모니터 (가상)</option><option value="mirror">기존 화면 미러링</option></select>
@@ -72,11 +72,12 @@ pre{margin:0;max-height:220px;overflow:auto;font:12px/1.4 ui-monospace,monospace
     <select id="path"><option value="auto">자동</option><option value="hybrid">하이브리드 (HEVC + 타일)</option><option value="tile">타일만</option></select>
     <label for="gpu">GPU 타일 처리</label><input type="checkbox" id="gpu">
     <label for="brightness">밝기 따라가기</label><input type="checkbox" id="brightness">
+    <label for="sound">소리를 수신기로</label><input type="checkbox" id="sound">
     <label for="language">수신기 언어</label>
     <select id="language"><option value="korean">한국어</option><option value="english">English</option><option value="off">보내지 않음</option></select>
   </div>
   <div style="margin-top:12px"><button class="primary" id="save">저장</button> <span id="saved" class="sub"></span></div>
-  <div class="note">밝기 따라가기를 켜면 수신기 화면 밝기가 이 PC에 맞춰 바뀝니다.</div>
+  <div class="note">밝기 따라가기를 켜면 수신기 화면 밝기가 이 PC에 맞춰 바뀝니다. 소리를 켜면 이 PC의 소리는 음소거되고 수신기에서만 나옵니다(끄거나 연결이 끝나면 원래대로 복구).</div>
 </div>
 
 <div class="card">
@@ -97,7 +98,7 @@ async function api(path, body) {
 let formLoaded = false, editing = false; const prefAddr = {};
 function fillForm(s) {
   $('display').value = s.display; $('size').value = s.size; $('connector').value = s.connector; $('fps').value = s.fps;
-  $('path').value = s.path; $('gpu').checked = s.gpu; $('brightness').checked = s.brightness; $('language').value = s.language;
+  $('path').value = s.path; $('gpu').checked = s.gpu; $('brightness').checked = s.brightness; $('sound').checked = s.sound; $('language').value = s.language;
   showDisplayFields();
 }
 function showDisplayFields() {
@@ -152,7 +153,7 @@ $('display').onchange = showDisplayFields;
 document.querySelector('.form').addEventListener('input', () => { editing = true; });
 $('save').onclick = async () => {
   const s = {display: $('display').value, size: $('size').value.trim(), connector: $('connector').value.trim(), fps: parseInt($('fps').value, 10),
-    path: $('path').value, gpu: $('gpu').checked, brightness: $('brightness').checked, language: $('language').value};
+    path: $('path').value, gpu: $('gpu').checked, brightness: $('brightness').checked, sound: $('sound').checked, language: $('language').value};
   try { await api('/api/settings', s); $('saved').textContent = '저장했습니다'; editing = false; } catch (e) { $('saved').textContent = '저장하지 못했습니다: ' + e.message; }
   setTimeout(() => $('saved').textContent = '', 4000);
 };

@@ -69,11 +69,15 @@ impl App {
     /// Where a running `run` is told whether to follow the brightness (next to the settings).
     fn brightness_file(&self) -> PathBuf { self.settings_path.with_file_name("brightness-follow") }
 
-    fn write_brightness_file(&self, on: bool) {
-        let f = self.brightness_file();
+    fn sound_file(&self) -> PathBuf { self.settings_path.with_file_name("sound-follow") }
+
+    fn write_switch(f: PathBuf, on: bool) {
         if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); }
         let _ = std::fs::write(f, if on { "on" } else { "off" });
     }
+
+    fn write_brightness_file(&self, on: bool) { Self::write_switch(self.brightness_file(), on); }
+    fn write_sound_file(&self, on: bool) { Self::write_switch(self.sound_file(), on); }
 
     pub fn url(&self) -> String { format!("http://127.0.0.1:{}/?t={}", self.port, self.token) }
 
@@ -112,6 +116,7 @@ impl App {
         }
         let settings = self.settings.lock().unwrap().clone();
         self.write_brightness_file(settings.brightness);
+        self.write_sound_file(settings.sound);
         // An address only if the receiver advertises it (the sender checks again).
         if let Some(a) = body.get("addr").and_then(|a| a.as_str()).filter(|a| !a.is_empty()) {
             match a.parse::<std::net::IpAddr>() {
@@ -119,7 +124,8 @@ impl App {
                 _ => return err(400, "that address is not one the receiver advertises"),
             }
         }
-        cmd.args(settings.to_args()).arg("--brightness-file").arg(self.brightness_file());
+        cmd.args(settings.to_args()).arg("--brightness-file").arg(self.brightness_file())
+            .arg("--sound-file").arg(self.sound_file());
         match self.sup.start(cmd) { Ok(()) => json_resp(200, json!({ "ok": true })), Err(e) => err(409, &e) }
     }
 
@@ -128,7 +134,7 @@ impl App {
         if let Err(e) = s.validate() { return err(400, &e); }
         if let Err(e) = s.save(&self.settings_path) { return err(500, &e); }
         // Brightness follow reaches a running stream at once; the other options at the next connect.
-        if self.sup.is_running() { self.write_brightness_file(s.brightness); }
+        if self.sup.is_running() { self.write_brightness_file(s.brightness); self.write_sound_file(s.sound); }
         *self.settings.lock().unwrap() = s;
         json_resp(200, json!({ "ok": true }))
     }
@@ -278,10 +284,13 @@ mod tests {
         assert_eq!(v["kind"], "connecting", "{v}");
         let log = v["log"].to_string();
         assert!(log.contains("run --id ID1 --connector virtual:2880x1620"), "{log}");
-        assert!(log.contains("--brightness-file"), "{log}");
+        assert!(log.contains("--brightness-file") && log.contains("--sound-file"), "{log}");
         assert_eq!(std::fs::read_to_string(a.brightness_file()).unwrap(), "off");
         a.handle("POST", "/api/settings", H, Some(&t), r#"{"brightness": true}"#);
         assert_eq!(std::fs::read_to_string(a.brightness_file()).unwrap(), "on", "while running it is switched at once");
+        assert_eq!(std::fs::read_to_string(a.sound_file()).unwrap(), "off");
+        a.handle("POST", "/api/settings", H, Some(&t), r#"{"sound": true}"#);
+        assert_eq!(std::fs::read_to_string(a.sound_file()).unwrap(), "on");
         assert_eq!(a.handle("POST", "/api/pair", H, Some(&t), r#"{"code":"123456"}"#).status, 400, "nobody asked for a code");
         a.handle("POST", "/api/disconnect", H, Some(&t), "{}");
         a.sup.stop_and_wait(3);
