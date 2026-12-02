@@ -32,6 +32,46 @@ internal static class CodecApi
         [PreserveSig] int SetValue(ref Guid api, ref object value);
     }
 
+    /// <summary>
+    /// True while the session runs on a wired link (Ethernet, Thunderbolt, USB, loopback). Quality mode has no bitrate
+    /// ceiling: on Wi-Fi at about 0.1 Gbit/s a worst-case picture (the whole display replaced by detailed noise 60 times a
+    /// second) pushed 92-111 Mbit/s, rtt to 44-50 ms and fps to 47, where CBR stayed smooth (rtt 11-14 ms, 67 fps);
+    /// adjusting the quality value live did not help. Set from <see cref="Afterscreen.Sender.Encode.EncodeServices.NoteLink"/>.
+    /// </summary>
+    public static volatile bool QualityModeLink;
+
+    /// <summary>
+    /// Intel QSV only: quality-based rate control (eAVEncCommonRateControlMode_Quality = 3) with AVEncCommonQuality
+    /// (default 100) instead of the MFT's CBR default. CBR spends about 85% of the bitrate target even on identical
+    /// frames (measured: 170 of 200 Mbps on a static picture); quality mode spends what the picture needs (extend display
+    /// with a 60 fps video window: 41 Mbit/s on the wire instead of 193, CPU 3.1% instead of 4.9%). There is no bitrate
+    /// ceiling in this mode (MaxBitRate is not supported by the MFT). AFTERSCREEN_QSV_CBR=1 keeps the old CBR behaviour,
+    /// AFTERSCREEN_QSV_QUALITY=0..100 changes the quality value. Falls back to CBR and says so if the MFT refuses.
+    /// </summary>
+    public static void ApplyIntelQuality(IMFTransform transform)
+    {
+        if (Environment.GetEnvironmentVariable("AFTERSCREEN_QSV_CBR") == "1") return;
+        if (!QualityModeLink) return;   // slow or shared links keep CBR (see QualityModeLink)
+        var quality = uint.TryParse(Environment.GetEnvironmentVariable("AFTERSCREEN_QSV_QUALITY"), out var q) && q <= 100 ? q : 100u;
+        WithCodec(transform, codec =>
+        {
+            int Put(Guid id, uint value)
+            {
+                object boxed = value;
+                try { return codec.SetValue(ref id, ref boxed); } catch (Exception ex) { return ex.HResult; }
+            }
+            var hrMode = Put(RateControlMode, 3u);
+            var hrQuality = hrMode >= 0 ? Put(CommonQuality, quality) : hrMode;
+            if (hrMode < 0 || hrQuality < 0)
+            {
+                Put(RateControlMode, 0u);   // back to CBR
+                Console.WriteLine($"[qsv] quality mode refused (mode 0x{hrMode:X8}, quality 0x{hrQuality:X8}); staying on CBR");
+            }
+            else if (Reported.Add("qsv-quality"))
+                Console.WriteLine($"[qsv] quality-based rate control, quality {quality}");
+        });
+    }
+
     public static void ApplyLowLatency(IMFTransform transform, int bitrate)
     {
         try { transform.Attributes.Set(MfLowLatency, true); }

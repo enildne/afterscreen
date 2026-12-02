@@ -1343,6 +1343,8 @@ public sealed class MfH264Encoder : IVideoEncoder
                     }
                     ConfigureNv12(transform, w, h, bitrate, fps, codec, tenBit);
                     CodecApi.ApplyLowLatency(transform, bitrate);
+                    if (name.Contains("Intel", StringComparison.OrdinalIgnoreCase))
+                        CodecApi.ApplyIntelQuality(transform);
                     transform.ProcessMessage(TMessageType.MessageNotifyBeginStreaming, UIntPtr.Zero);
                     transform.ProcessMessage(TMessageType.MessageNotifyStartOfStream, UIntPtr.Zero);
                     label = name;
