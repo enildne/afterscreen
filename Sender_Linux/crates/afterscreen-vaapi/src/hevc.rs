@@ -21,6 +21,8 @@ pub struct Geometry {
     /// Picture size shown.
     pub width: u32,
     pub height: u32,
+    /// Main 10 (10-bit video) when true, Main (8-bit) otherwise.
+    pub ten_bit: bool,
 }
 
 impl Geometry {
@@ -35,12 +37,13 @@ impl Geometry {
     }
 }
 
-fn profile_tier_level(w: &mut BitWriter) {
+fn profile_tier_level(w: &mut BitWriter, ten_bit: bool) {
     w.u(0, 2); // general_profile_space
     w.flag(false); // general_tier_flag
-    w.u(2, 5); // general_profile_idc: Main 10
-    // general_profile_compatibility_flag[0..32): Main 10 (2), and Main (1) is not claimed
-    for j in 0..32 { w.flag(j == 2); }
+    let idc = if ten_bit { 2 } else { 1 }; // Main 10 or Main
+    w.u(idc, 5); // general_profile_idc
+    // general_profile_compatibility_flag[0..32): only our own profile is claimed
+    for j in 0..32 { w.flag(j == idc as usize); }
     w.flag(true); // progressive_source_flag
     w.flag(false); // interlaced_source_flag
     w.flag(false); // non_packed_constraint_flag
@@ -49,7 +52,7 @@ fn profile_tier_level(w: &mut BitWriter) {
     w.u(LEVEL_IDC as u64, 8);
 }
 
-pub fn vps_rbsp() -> Vec<u8> {
+pub fn vps_rbsp(ten_bit: bool) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.u(0, 4); // vps_video_parameter_set_id
     w.flag(true); // vps_base_layer_internal_flag
@@ -58,7 +61,7 @@ pub fn vps_rbsp() -> Vec<u8> {
     w.u(0, 3); // vps_max_sub_layers_minus1
     w.flag(true); // vps_temporal_id_nesting_flag
     w.u(0xffff, 16);
-    profile_tier_level(&mut w);
+    profile_tier_level(&mut w, ten_bit);
     w.flag(true); // vps_sub_layer_ordering_info_present_flag
     w.ue(1); // vps_max_dec_pic_buffering_minus1: current + one reference
     w.ue(0); // vps_max_num_reorder_pics
@@ -77,7 +80,7 @@ pub fn sps_rbsp(g: Geometry) -> Vec<u8> {
     w.u(0, 4); // sps_video_parameter_set_id
     w.u(0, 3); // sps_max_sub_layers_minus1
     w.flag(true); // sps_temporal_id_nesting_flag
-    profile_tier_level(&mut w);
+    profile_tier_level(&mut w, g.ten_bit);
     w.ue(0); // sps_seq_parameter_set_id
     w.ue(1); // chroma_format_idc: 4:2:0
     w.ue(cw);
@@ -90,8 +93,9 @@ pub fn sps_rbsp(g: Geometry) -> Vec<u8> {
     } else {
         w.flag(false);
     }
-    w.ue(2); // bit_depth_luma_minus8: 10 bit
-    w.ue(2); // bit_depth_chroma_minus8
+    let depth = if g.ten_bit { 2 } else { 0 };
+    w.ue(depth); // bit_depth_luma_minus8
+    w.ue(depth); // bit_depth_chroma_minus8
     w.ue(LOG2_MAX_POC_LSB - 4);
     w.flag(true); // sps_sub_layer_ordering_info_present_flag
     w.ue(1); // sps_max_dec_pic_buffering_minus1
@@ -182,7 +186,7 @@ pub fn slice_header_rbsp(idr: bool, poc_lsb: u32, gpb: bool, qp_delta: i32) -> V
     w.finish()
 }
 
-pub fn vps_annexb() -> Vec<u8> { annexb_nal(NAL_VPS, &vps_rbsp()) }
+pub fn vps_annexb(ten_bit: bool) -> Vec<u8> { annexb_nal(NAL_VPS, &vps_rbsp(ten_bit)) }
 pub fn sps_annexb(g: Geometry) -> Vec<u8> { annexb_nal(NAL_SPS, &sps_rbsp(g)) }
 pub fn pps_annexb(init_qp: i32) -> Vec<u8> { annexb_nal(NAL_PPS, &pps_rbsp(init_qp)) }
 pub fn slice_annexb(idr: bool, poc_lsb: u32, gpb: bool, qp_delta: i32) -> Vec<u8> {
@@ -191,7 +195,7 @@ pub fn slice_annexb(idr: bool, poc_lsb: u32, gpb: bool, qp_delta: i32) -> Vec<u8
 
 /// VPS, SPS, PPS without start codes, in the order VideoParams carries them.
 pub fn parameter_sets(g: Geometry, init_qp: i32) -> Vec<Vec<u8>> {
-    vec![raw_nal(NAL_VPS, &vps_rbsp()), raw_nal(NAL_SPS, &sps_rbsp(g)), raw_nal(NAL_PPS, &pps_rbsp(init_qp))]
+    vec![raw_nal(NAL_VPS, &vps_rbsp(g.ten_bit)), raw_nal(NAL_SPS, &sps_rbsp(g)), raw_nal(NAL_PPS, &pps_rbsp(init_qp))]
 }
 
 #[cfg(test)]
@@ -200,16 +204,16 @@ mod tests {
 
     #[test]
     fn coded_size_and_conformance_window() {
-        assert_eq!(Geometry { width: 2560, height: 1600 }.coded(), (2560, 1600));
-        assert_eq!(Geometry { width: 2880, height: 1620 }.coded(), (2880, 1624));
-        assert_eq!(Geometry { width: 2880, height: 1620 }.ctus(), 45 * 26);
+        assert_eq!(Geometry { width: 2560, height: 1600, ten_bit: true }.coded(), (2560, 1600));
+        assert_eq!(Geometry { width: 2880, height: 1620, ten_bit: true }.coded(), (2880, 1624));
+        assert_eq!(Geometry { width: 2880, height: 1620, ten_bit: true }.ctus(), 45 * 26);
     }
 
     #[test]
     fn nals_have_start_code_and_type() {
-        let sps = sps_annexb(Geometry { width: 2880, height: 1620 });
+        let sps = sps_annexb(Geometry { width: 2880, height: 1620, ten_bit: true });
         assert_eq!(&sps[..6], &[0, 0, 0, 1, 33 << 1, 1]);
-        assert_eq!(vps_annexb()[4] >> 1, 32);
+        assert_eq!(vps_annexb(true)[4] >> 1, 32);
         assert_eq!(pps_annexb(26)[4] >> 1, 34);
         assert_eq!(slice_annexb(true, 0, true, 0)[4] >> 1, 19);
         assert_eq!(slice_annexb(false, 1, true, -6)[4] >> 1, 1);
@@ -217,9 +221,23 @@ mod tests {
 
     #[test]
     fn no_unescaped_start_codes_inside_nals() {
-        for nal in [vps_annexb(), sps_annexb(Geometry { width: 2560, height: 1600 }), pps_annexb(26)] {
+        for nal in [vps_annexb(true), sps_annexb(Geometry { width: 2560, height: 1600, ten_bit: true }), pps_annexb(26)] {
             let body = &nal[4..];
             assert!(!body.windows(3).any(|w| w == [0, 0, 1] || w == [0, 0, 0]));
         }
+    }
+
+    #[test]
+    fn main_and_main10_differ_in_profile_and_bit_depth() {
+        let g = |ten_bit| Geometry { width: 2560, height: 1600, ten_bit };
+        let (v10, v8) = (vps_rbsp(true), vps_rbsp(false));
+        assert_ne!(v10, v8);
+        // profile_idc is the 5 bits after profile_space (2) and tier (1) in the first byte of profile_tier_level
+        let (s10, s8) = (sps_rbsp(g(true)), sps_rbsp(g(false)));
+        assert_ne!(s10, s8);
+        assert_eq!(parameter_sets(g(false), 26).len(), 3);
+        // The profile byte sits right after the 1-byte header of the SPS rbsp: 4+3+1 bits, then 2+1+5.
+        assert_eq!(s10[1] & 0x1f, 2, "Main 10");
+        assert_eq!(s8[1] & 0x1f, 1, "Main");
     }
 }

@@ -7,7 +7,7 @@ fn main() {
     let (w, h) = (a.first().copied().unwrap_or(1280), a.get(1).copied().unwrap_or(720));
     let bitrate = a.get(2).copied().unwrap_or(200) * 1_000_000;
     let dev = Arc::new(Device::open_intel().unwrap());
-    let mut enc = HevcEncoder::new(dev, EncoderConfig { width: w, height: h, fps: 60, bitrate_bps: bitrate, qp: None }).unwrap();
+    let mut enc = HevcEncoder::new(dev, EncoderConfig { width: w, height: h, fps: 60, bitrate_bps: bitrate, qp: None, ten_bit: true }).unwrap();
     let greys = [200u8, 225, 235, 240, 242, 245, 248, 250, 252, 255];
     let mut px = vec![0u8; (w * h * 4) as usize];
     for y in 0..h {

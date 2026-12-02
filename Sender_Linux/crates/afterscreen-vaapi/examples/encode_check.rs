@@ -9,7 +9,7 @@ fn main() {
     let (w, h) = (a.first().copied().unwrap_or(2880), a.get(1).copied().unwrap_or(1620));
     let frames = a.get(2).copied().unwrap_or(60);
     let dev = Arc::new(Device::open_intel().expect("intel device"));
-    let mut enc = HevcEncoder::new(dev, EncoderConfig { width: w, height: h, fps: 60, bitrate_bps: 40_000_000, qp: None }).expect("encoder");
+    let mut enc = HevcEncoder::new(dev, EncoderConfig { width: w, height: h, fps: 60, bitrate_bps: 40_000_000, qp: None, ten_bit: true }).expect("encoder");
     let mut out = std::fs::File::create("out/test.h265").unwrap();
     let (mut bytes, mut ms_total) = (0usize, 0.0f64);
     for i in 0..frames {

@@ -26,7 +26,7 @@ const USAGE: &str = "usage:
   afterscreen discover [seconds]
   afterscreen pair <host> <port> [--code 123456] [--peer <receiver-id>]
   afterscreen probe <host> <port> [--peer <receiver-id>]
-  afterscreen stream <host> <port> [--peer <id>] [--connector eDP-1|virtual:2880x1620] [--fps 60] [--path auto|tile|hybrid] [--gpu on|off] [--record file] [--brightness on] [--language korean|english|off] [--seconds N]   (Enter stops)
+  afterscreen stream <host> <port> [--peer <id>] [--connector eDP-1|virtual:2880x1620] [--fps 60] [--path auto|tile|hybrid] [--gpu on|off] [--record file] [--brightness on] [--brightness-file f] [--language korean|english|off] [--seconds N]   (Enter stops)
   afterscreen pairs
   afterscreen replay <recording> [--png-every N] [--out dir]   (composite a --record file like the receiver; checks the protocol rules)
   afterscreen run [--name receiver] [--connector eDP-1|virtual:2880x1620] [--fps 60] [--path auto|tile|hybrid] [--gpu on|off]
@@ -54,6 +54,7 @@ fn main() {
         Some("stream") => connect(&args[1..], Mode::Stream),
         Some("pairs") => pairs(),
         Some("run") => auto(&args[1..]),
+        Some("ui") => ui(&args[1..]),
         Some("replay") => replay(&args[1..]),
         Some("gpu-test") => gpu_test(&args[1..]),
         Some("gpu-bench") => gpu_bench(),
@@ -113,6 +114,8 @@ fn make_stop() -> Arc<AtomicBool> {
         if SIGNALLED.load(Ordering::Relaxed) { s3.store(true, Ordering::Relaxed); break; }
         std::thread::sleep(Duration::from_millis(100));
     });
+    // A front end (tray, web page) keeps stdin for pairing codes, so a line there must not stop us.
+    if std::env::var_os("AFTERSCREEN_NO_STDIN_STOP").is_some() { return stop; }
     let s2 = stop.clone();
     std::thread::spawn(move || {
         // Only a real line stops it; a closed stdin (run from a script) does not.
@@ -182,6 +185,7 @@ fn session_once(host: IpAddr, port: u16, peer: Option<String>, args: &[String], 
             path,
             language,
             brightness: matches!(flag(args, "--brightness").as_deref(), Some("on")),
+            brightness_file: flag(args, "--brightness-file").map(Into::into),
             record: flag(args, "--record"),
             gpu,
             connector: flag(args, "--connector").unwrap_or_else(|| "eDP-1".into()),
@@ -357,7 +361,7 @@ fn vq_encode(args: &[String]) -> Result<(), String> {
         // One picture, encoded straight from its DMA-BUF; compared with the CPU copy of the same capture.
         let d = f.dma.as_ref().ok_or("this capture has no DMA-BUF")?;
         let dev = std::sync::Arc::new(Device::open_intel().map_err(|e| e.to_string())?);
-        let mut enc = HevcEncoder::new(dev, EncoderConfig { width: w as u32, height: h as u32, fps: 60, bitrate_bps: 0, qp: qp.or(Some(18)) })
+        let mut enc = HevcEncoder::new(dev, EncoderConfig { width: w as u32, height: h as u32, fps: 60, bitrate_bps: 0, qp: qp.or(Some(18)), ten_bit: true })
             .map_err(|e| e.to_string())?;
         let e = enc.encode_dmabuf(&afterscreen_vaapi::DmaBufDesc {
             fd: std::os::fd::AsRawFd::as_raw_fd(&d.fd), id: d.id, width: w as u32, height: h as u32,
@@ -375,7 +379,7 @@ fn vq_encode(args: &[String]) -> Result<(), String> {
     let mut base = Vec::with_capacity(w * h * 4);
     for y in 0..h { base.extend_from_slice(&f.data[y * f.stride..y * f.stride + w * 4]); }
     let dev = std::sync::Arc::new(Device::open_intel().map_err(|e| e.to_string())?);
-    let mut enc = HevcEncoder::new(dev, EncoderConfig { width: w as u32, height: h as u32, fps: 60, bitrate_bps: mbps * 1_000_000, qp })
+    let mut enc = HevcEncoder::new(dev, EncoderConfig { width: w as u32, height: h as u32, fps: 60, bitrate_bps: mbps * 1_000_000, qp, ten_bit: true })
         .map_err(|e| e.to_string())?;
     std::fs::create_dir_all("out").map_err(|e| e.to_string())?;
     let (mut stream, mut src_all) = (Vec::new(), Vec::new());
@@ -471,7 +475,7 @@ fn bench_hybrid(args: &[String]) -> Result<(), String> {
     let first = cap.next_frame(Duration::from_secs(5)).map_err(|e| e.to_string())?;
     let (w, h) = (first.width, first.height);
     let dev = std::sync::Arc::new(Device::open_intel().map_err(|e| e.to_string())?);
-    let mut venc = HevcEncoder::new(dev, EncoderConfig { width: w as u32, height: h as u32, fps: 60, bitrate_bps: 0, qp: Some(20) }).map_err(|e| e.to_string())?;
+    let mut venc = HevcEncoder::new(dev, EncoderConfig { width: w as u32, height: h as u32, fps: 60, bitrate_bps: 0, qp: Some(20), ten_bit: true }).map_err(|e| e.to_string())?;
     let mut enc = TileEncoder::new();
     let policy = Policy { congested: false, bc7_motion_limit: 0, settle_limit: 478 };
     let mut tc = ThreadCpu::new();
@@ -688,6 +692,9 @@ fn gpu_bench() -> Result<(), String> {
 fn auto(args: &[String]) -> Result<(), String> {
     use afterscreen_sender::link::on_local_subnet;
     let name = flag(args, "--name").map(|n| n.to_lowercase());
+    let want_id = flag(args, "--id");
+    // A fixed address (one the receiver advertises), e.g. its Wi-Fi one; otherwise the best by subnet.
+    let want_addr: Option<IpAddr> = flag(args, "--addr").map(|a| a.parse().map_err(|e| format!("--addr: {e}"))).transpose()?;
     let stop = make_stop();
     let mut last_id: Option<String> = None;
     let mut said_waiting = false;
@@ -699,7 +706,8 @@ fn auto(args: &[String]) -> Result<(), String> {
     };
     while !stop.load(Ordering::Relaxed) {
         let mut found: Vec<_> = disc::browse(Duration::from_secs(3))?.into_iter()
-            .filter(|r| name.as_ref().map_or(true, |n| r.name.to_lowercase().contains(n))).collect();
+            .filter(|r| name.as_ref().map_or(true, |n| r.name.to_lowercase().contains(n)))
+            .filter(|r| want_id.as_ref().map_or(true, |w| r.id.as_deref() == Some(w.as_str()))).collect();
         if found.is_empty() {
             if !said_waiting { println!("looking for a receiver{}...", name.as_ref().map(|n| format!(" named \"{n}\"")).unwrap_or_default()); said_waiting = true; }
             continue;
@@ -714,7 +722,12 @@ fn auto(args: &[String]) -> Result<(), String> {
         }
         let r = found.swap_remove(pick);
         let cands = r.candidates(on_local_subnet);
-        let Some(&addr) = cands.first() else {
+        let chosen = match want_addr {
+            Some(a) if r.addrs.contains(&a) => Some(&a).copied(),
+            Some(a) => { println!("{} does not advertise {a}; waiting", r.name); pause(2, &stop); continue; }
+            None => cands.first().copied(),
+        };
+        let Some(addr) = chosen else {
             println!("{} has no address we can reach yet; waiting", r.name);
             pause(2, &stop);
             continue;
@@ -739,6 +752,33 @@ fn auto(args: &[String]) -> Result<(), String> {
             }
         }
     }
+    println!("stopped");
+    Ok(())
+}
+
+/// A local web page to choose the receiver, connect and watch (127.0.0.1 only, behind a token).
+fn ui(args: &[String]) -> Result<(), String> {
+    use afterscreen_web as web;
+    // A fixed default port (with the kept token) keeps the page address the same after a restart.
+    let want: u16 = flag(args, "--port").and_then(|p| p.parse().ok()).unwrap_or(40589);
+    let server = tiny_http::Server::http(("127.0.0.1", want)).or_else(|e| {
+        if flag(args, "--port").is_some() { Err(e) } else { tiny_http::Server::http(("127.0.0.1", 0)) }
+    }).map_err(|e| format!("cannot listen: {e}"))?;
+    let port = server.server_addr().to_ip().map(|a| a.port()).ok_or("no port")?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let app = Arc::new(web::App::new(exe, web::settings::default_path(PairingStore::default_dir()), port));
+    // Our own stdin is the terminal; the child's is a pipe for pairing codes.
+    let stop = Arc::new(AtomicBool::new(false));
+    install_signal_handlers();
+    let s2 = stop.clone();
+    std::thread::spawn(move || loop {
+        if SIGNALLED.load(Ordering::Relaxed) { s2.store(true, Ordering::Relaxed); break; }
+        std::thread::sleep(Duration::from_millis(100));
+    });
+    web::spawn_discovery(app.clone(), stop.clone());
+    println!("open {}", app.url());
+    println!("(Ctrl-C ends it, and the stream with it)");
+    web::serve(app, server, stop);
     println!("stopped");
     Ok(())
 }

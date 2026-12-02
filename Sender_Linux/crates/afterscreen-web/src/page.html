@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Afterscreen Sender</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--fg:#1c1e21;--dim:#6b7280;--line:#e2e5ea;--accent:#2563eb;--ok:#15803d;--warn:#b45309;--bad:#b91c1c}
+@media (prefers-color-scheme:dark){:root{--bg:#111316;--card:#1b1e23;--fg:#e8eaed;--dim:#9aa1ad;--line:#2b2f36;--accent:#60a5fa;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
+main{max-width:860px;margin:0 auto;padding:16px}
+h1{font-size:20px;margin:8px 0 16px}
+h2{font-size:14px;margin:0 0 10px;color:var(--dim);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:14px}
+.status{display:flex;align-items:center;gap:10px;font-size:18px;font-weight:600}
+.dot{width:12px;height:12px;border-radius:50%;background:var(--dim);flex:none}
+.dot.streaming{background:var(--ok)}.dot.connecting,.dot.looking,.dot.reconnecting{background:var(--warn)}.dot.failed{background:var(--bad)}
+button{font:inherit;padding:7px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.danger{border-color:var(--bad);color:var(--bad)}
+button:disabled{opacity:.5;cursor:default}
+.row{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:10px 0;border-top:1px solid var(--line)}
+.row:first-of-type{border-top:0}
+.sub{color:var(--dim);font-size:13px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+.stat{border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.stat b{display:block;font-size:20px;font-variant-numeric:tabular-nums}.stat span{color:var(--dim);font-size:12px}
+.form{display:grid;grid-template-columns:140px 1fr;gap:10px 12px;align-items:center}
+.form input[type=text],.form input[type=number],.form select{font:inherit;padding:6px 8px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--fg);width:100%;max-width:260px}
+.code{display:flex;gap:8px;margin-top:10px}.code input{font:inherit;font-size:22px;letter-spacing:.3em;width:10em;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg)}
+.bad{color:var(--bad)}.note{color:var(--dim);font-size:13px;margin-top:8px}
+pre{margin:0;max-height:220px;overflow:auto;font:12px/1.4 ui-monospace,monospace;color:var(--dim);white-space:pre-wrap}
+@media (max-width:560px){.form{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<main>
+<h1>Afterscreen Sender</h1>
+
+<div class="card">
+  <div class="status"><span id="dot" class="dot"></span><span id="label">…</span></div>
+  <div id="failure" class="bad note" hidden></div>
+  <div id="codebox" hidden>
+    <div class="note" id="codeprompt"></div>
+    <div class="code"><input id="code" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="000000"><button class="primary" id="sendcode">확인</button></div>
+    <div class="bad note" id="codewrong" hidden>코드가 맞지 않습니다. 다시 입력하세요.</div>
+  </div>
+  <div style="margin-top:12px"><button class="danger" id="disconnect" hidden>연결 끊기</button></div>
+</div>
+
+<div class="card" id="statscard" hidden>
+  <h2>상태</h2>
+  <div class="stats" id="stats"></div>
+</div>
+
+<div class="card">
+  <h2>수신기 <span class="sub">(연결 경로: 자동은 케이블 우선, 주소를 고르면 그 경로로. Wi-Fi는 처음에 페어링 코드가 필요할 수 있습니다)</span></h2>
+  <div id="receivers"></div>
+  <div class="note" id="norecv">네트워크에서 수신기를 찾는 중…</div>
+</div>
+
+<div class="card">
+  <h2>설정 <span class="sub">(밝기 따라가기는 바로, 나머지는 다음 연결부터 적용)</span></h2>
+  <div class="form">
+    <label for="display">화면</label>
+    <select id="display"><option value="extend">확장 모니터 (가상)</option><option value="mirror">기존 화면 미러링</option></select>
+    <label for="size" id="sizel">가상 모니터 크기</label><input type="text" id="size" placeholder="2880x1620">
+    <label for="connector" id="connl">미러링할 화면</label><input type="text" id="connector" placeholder="eDP-1">
+    <label for="fps">프레임 (fps)</label><input type="number" id="fps" min="10" max="60">
+    <label for="path">전송 방식</label>
+    <select id="path"><option value="auto">자동</option><option value="hybrid">하이브리드 (HEVC + 타일)</option><option value="tile">타일만</option></select>
+    <label for="gpu">GPU 타일 처리</label><input type="checkbox" id="gpu">
+    <label for="brightness">밝기 따라가기</label><input type="checkbox" id="brightness">
+    <label for="language">수신기 언어</label>
+    <select id="language"><option value="korean">한국어</option><option value="english">English</option><option value="off">보내지 않음</option></select>
+  </div>
+  <div style="margin-top:12px"><button class="primary" id="save">저장</button> <span id="saved" class="sub"></span></div>
+  <div class="note">밝기 따라가기를 켜면 수신기 화면 밝기가 이 PC에 맞춰 바뀝니다.</div>
+</div>
+
+<div class="card">
+  <h2>로그</h2>
+  <pre id="log"></pre>
+</div>
+</main>
+<script>
+const T = new URLSearchParams(location.search).get('t') || '';
+const $ = id => document.getElementById(id);
+async function api(path, body) {
+  const r = await fetch(path, {method: body === undefined ? 'GET' : 'POST', headers: {'X-Token': T, 'Content-Type': 'application/json'},
+    body: body === undefined ? undefined : JSON.stringify(body)});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.status);
+  return j;
+}
+let formLoaded = false, editing = false; const prefAddr = {};
+function fillForm(s) {
+  $('display').value = s.display; $('size').value = s.size; $('connector').value = s.connector; $('fps').value = s.fps;
+  $('path').value = s.path; $('gpu').checked = s.gpu; $('brightness').checked = s.brightness; $('language').value = s.language;
+  showDisplayFields();
+}
+function showDisplayFields() {
+  const ext = $('display').value === 'extend';
+  $('size').hidden = $('sizel').hidden = !ext; $('connector').hidden = $('connl').hidden = ext;
+}
+const f1 = v => v == null ? '-' : (Math.round(v * 10) / 10).toString();
+function stat(name, value, unit) { const d = document.createElement('div'); d.className = 'stat';
+  const b = document.createElement('b'); b.textContent = value + (unit ? ' ' + unit : ''); const s = document.createElement('span'); s.textContent = name;
+  d.append(b, s); return d; }
+function render(st) {
+  $('dot').className = 'dot ' + st.kind;
+  $('label').textContent = st.label;
+  $('failure').hidden = !st.failure; $('failure').textContent = st.failure || '';
+  $('disconnect').hidden = !st.running;
+  const ask = st.needsCode != null;
+  $('codebox').hidden = !ask;
+  if (ask) { $('codeprompt').textContent = st.needsCode + ' 수신기에 표시된 페어링 코드를 입력하세요.'; $('codewrong').hidden = !st.wrongCode; }
+  const s = st.stats;
+  $('statscard').hidden = !s;
+  if (s) { const box = $('stats'); box.replaceChildren(
+    stat('보낸 프레임', f1(s.sentFps), 'fps'), stat('수신기 표시', f1(s.shownFps), 'fps'), stat('캡처', f1(s.captureFps), 'fps'),
+    stat('전송량', f1(s.mbit), 'Mbit/s'), stat('인코딩', f1(s.encodeMs), 'ms'), stat('바뀐 영역', f1(s.changedPercent), '%'),
+    stat('CPU', f1(s.cpu), '%'), stat('GPU', f1(s.gpu), '%'), stat('건너뛴 프레임', f1(s.dropsPerMin), '/분'),
+    stat('지연 (RTT)', f1(s.rttMs), 'ms'), stat('재전송', f1(s.retransmitPercent), '%')); }
+  const list = $('receivers'); list.replaceChildren();
+  $('norecv').hidden = st.receivers.length > 0;
+  for (const r of st.receivers) {
+    const row = document.createElement('div'); row.className = 'row';
+    const info = document.createElement('div'); const n = document.createElement('div'); n.textContent = r.name;
+    const sub = document.createElement('div'); sub.className = 'sub'; sub.textContent = [r.model, r.panel, r.address].filter(Boolean).join(' · ');
+    info.append(n, sub);
+    const b = document.createElement('button'); b.className = 'primary'; b.textContent = '연결'; b.disabled = st.running;
+    const sel = document.createElement('select'); sel.title = '연결 경로';
+    sel.append(new Option('자동', ''));
+    for (const a of r.addresses || []) sel.append(new Option(a, a));
+    if (prefAddr[r.key]) sel.value = prefAddr[r.key];
+    sel.onchange = () => { prefAddr[r.key] = sel.value; };
+    b.onclick = async () => { b.disabled = true; try { await api('/api/connect', {key: r.key, addr: sel.value}); } catch (e) { alert(e.message); } poll(); };
+    const right = document.createElement('div'); right.style.cssText = 'display:flex;gap:8px;align-items:center'; right.append(sel, b);
+    row.append(info, right); list.append(row);
+  }
+  if (!formLoaded && !editing) { fillForm(st.settings); formLoaded = true; }
+  const log = $('log'), atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
+  log.textContent = st.log.join('\n'); if (atEnd) log.scrollTop = log.scrollHeight;
+}
+async function poll() { try { render(await api('/api/state')); } catch (e) { $('label').textContent = '연결 끊김: ' + e.message; $('dot').className = 'dot failed'; } }
+$('disconnect').onclick = async () => { try { await api('/api/disconnect', {}); } catch (e) { alert(e.message); } poll(); };
+$('sendcode').onclick = async () => { try { await api('/api/pair', {code: $('code').value.trim()}); $('code').value = ''; } catch (e) { alert(e.message); } poll(); };
+$('code').addEventListener('keydown', e => { if (e.key === 'Enter') $('sendcode').click(); });
+$('display').onchange = showDisplayFields;
+document.querySelector('.form').addEventListener('input', () => { editing = true; });
+$('save').onclick = async () => {
+  const s = {display: $('display').value, size: $('size').value.trim(), connector: $('connector').value.trim(), fps: parseInt($('fps').value, 10),
+    path: $('path').value, gpu: $('gpu').checked, brightness: $('brightness').checked, language: $('language').value};
+  try { await api('/api/settings', s); $('saved').textContent = '저장했습니다'; editing = false; } catch (e) { $('saved').textContent = '저장하지 못했습니다: ' + e.message; }
+  setTimeout(() => $('saved').textContent = '', 4000);
+};
+poll(); setInterval(poll, 1000);
+</script>
+</body>
+</html>

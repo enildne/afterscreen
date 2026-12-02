@@ -4,7 +4,9 @@ Written at the end of the first long session. Order is the order we would do it 
 
 ## 1. Next work
 
-### A. Wi-Fi and pairing (highest value, never verified)
+### A. Wi-Fi and pairing (verified 2026-12-02 on the real receiver; see the end of this section)
+Verified: with the receiver's "paired Macs only" on, a Wi-Fi connect asked for the code, the 6 digits from the iMac paired it (key stored), and a second connect used the key without a code. Wi-Fi streaming at 0.11-0.15 Gbps measured: 60 fps sent and about 58 shown at 20-22 Mbit/s once settled. Seen: a first-second burst (122 Mbit/s, RTT 45 ms) followed by a few seconds of no frames; unexplained (static screen or gating), worth a look. Open: a wrong code, and the web page's code box on a real receiver (the CLI path and the stdin hand-off are tested separately). The web page picks the path with `run --addr`.
+
 - Run `stream` against the receiver's Wi-Fi address and enter the 6-digit code. The Auth / Pair / PairWrong
   code in `afterscreen-sender/src/session.rs` has only been checked against the protocol vectors.
 - Check that the receiver accepts Wi-Fi (receiver settings) and that the stream path and bitrate adapt:
@@ -42,9 +44,9 @@ so it is off by default), `congestionNotice` (Mac rule, with the quantiser rise 
   only understands `"english"` / `"korean"` / `"system"` (`Language` in `L10n.swift`); the Windows sender's `"ko"` is
   silently ignored there. The receiver then switches its own UI language to follow the sender's.
 Still open:
-- A real GPU utilisation (i915 PMU needs `perf` rights; today it is the time spent in video work, like the Windows fallback).
+- (done) Real GPU utilisation: busiest engine from the per-process i915 `drm-engine-*` counters in `/proc/self/fdinfo` (no privileges; other drivers fall back to the time spent in video work).
 - BC1 on the GPU (only used in tile-only mode), LZ4 on the GPU (only used when the link is congested).
-- H.264 and HEVC Main (8 bit) fallbacks for receivers that cannot decode Main10.
+- HEVC Main (8 bit) fallback: done for receivers that decode HEVC but not Main10 (`AFTERSCREEN_MAIN8=1` forces it; replay shows no rule violations, iMac decodes it). Still open: H.264 for receivers without HEVC (different headers and encoder; they get tiles only today).
 - `Reconfigure` belongs to handover: the Mac sender sends it only when it moves a running session to another
   connection (`finishSwitch`), and the receiver accepts it only for the same picture size. So it comes with the
   `Handover*` messages and a second link (cable <-> Wi-Fi), after the Wi-Fi work; there is nothing to trigger or test

@@ -79,6 +79,9 @@ pub struct StreamOptions {
     /// Send the panel brightness so the receiver can follow it. Off by default: it dims or brightens the
     /// receiver's own screen.
     pub brightness: bool,
+    /// A file holding `on` or `off`, read twice a second: lets a front end switch brightness follow
+    /// while streaming. When it exists it wins over `brightness`.
+    pub brightness_file: Option<std::path::PathBuf>,
     /// Write the picture messages that are sent (Config, VideoParams, VideoFrame, TileFrame) to this file,
     /// as wire frames, for `afterscreen replay`.
     pub record: Option<String>,
@@ -149,23 +152,27 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
     // The video layer: 40% of the link, 20..200 Mbps (Mac `PathPolicy.bitrate`).
     let video_bitrate = ((opts.capacity_gbps * 0.4e9) as i64).clamp(20_000_000, 200_000_000);
     let mut venc: Option<HevcEncoder> = None;
+    let mut ten_bit = true;
     if opts.path != PathChoice::Tile {
-        if welcome.hevc_decode && welcome.hevc_main10_decode {
+        // Main 10 where the receiver decodes it (no gradient banding); plain Main (8-bit) otherwise.
+        // AFTERSCREEN_MAIN8=1 forces 8-bit to test that path.
+        ten_bit = welcome.hevc_main10_decode && std::env::var_os("AFTERSCREEN_MAIN8").is_none();
+        if welcome.hevc_decode {
             let made = VaDevice::open_intel().and_then(|d| HevcEncoder::new(Arc::new(d),
-                EncoderConfig { width: w as u32, height: h as u32, fps: fps as u32, bitrate_bps: video_bitrate as u32, qp: Some(START_QP) }));
+                EncoderConfig { width: w as u32, height: h as u32, fps: fps as u32, bitrate_bps: video_bitrate as u32, qp: Some(START_QP), ten_bit }));
             match made {
                 Ok(e) => venc = Some(e),
                 Err(e) => println!("hybrid path unavailable ({e}); using tiles only"),
             }
         } else {
-            println!("the receiver cannot decode HEVC Main10; using tiles only");
+            println!("the receiver cannot decode HEVC; using tiles only");
         }
     }
     let hybrid = venc.is_some();
     let config = StreamConfig {
         path: if hybrid { StreamPath::Hybrid } else { StreamPath::Tile },
         stream_pixels: PixelSize::new(w, h),
-        video: hybrid.then(|| VideoLayer { codec: VideoCodec::Hevc, pixels: PixelSize::new(w, h), bitrate: video_bitrate, ten_bit: true }),
+        video: hybrid.then(|| VideoLayer { codec: VideoCodec::Hevc, pixels: PixelSize::new(w, h), bitrate: video_bitrate, ten_bit }),
         link_kind: kind,
         test: false,
         frame_rate: fps,
@@ -180,7 +187,7 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
     let required = cable_score::required_gbps(Some(&config));
     if opts.verbose {
         println!("config: {} {w}x{h} @ {fps} fps, link {kind:?} on {:?}, needs {:.2} Gbps, link measured {:.2} Gbps{}",
-            if hybrid { "hybrid (HEVC Main10)" } else { "tile" }, iface, required, opts.capacity_gbps,
+            if hybrid { if ten_bit { "hybrid (HEVC Main10)" } else { "hybrid (HEVC Main, 8-bit)" } } else { "tile" }, iface, required, opts.capacity_gbps,
             if hybrid { format!(", video {:.0} Mbps", video_bitrate as f64 / 1e6) } else { String::new() });
     }
     let geometry = TileGeometry::new(w, h);
@@ -241,12 +248,16 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
     };
 
     // Panel brightness (opt-in): sent when it changes, so the receiver can follow the slider.
-    let brightness_thread = opts.brightness.then(|| {
+    let brightness_thread = (opts.brightness || opts.brightness_file.is_some()).then(|| {
         let (stop, tx) = (cursor_stop.clone(), conn.sender());
+        let (initial, file) = (opts.brightness, opts.brightness_file.clone());
         thread::Builder::new().name("as-brightness".into()).spawn(move || {
             let mut last: Option<f64> = None;
             while !stop.load(Ordering::Relaxed) {
-                if let Some(l) = crate::brightness::read_level() {
+                let on = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok())
+                    .map_or(initial, |t| t.trim() == "on");
+                if !on { last = None; } // switched on again later: send the current level at once
+                else if let Some(l) = crate::brightness::read_level() {
                     if last.map_or(true, |p| (p - l).abs() >= 0.005) {
                         last = Some(l);
                         tx.send(&Frame::new(MessageType::Brightness, wire::brightness_encode(wire::PanelLight { nits: None, level: l })));
@@ -553,6 +564,7 @@ fn stats_tick(
     *total += bytes;
     let bps = bytes as f64 * 8.0 / dt;
     let (cpu, mem) = metrics.sample();
+    let gpu_real = metrics.gpu_percent();
     let n = (*n_enc).max(1) as f64;
     let total_tiles = ((config.stream_pixels.width + 63) / 64) * ((config.stream_pixels.height + 63) / 64);
     let stats = SenderStats {
@@ -575,7 +587,8 @@ fn stats_tick(
         congestion_notice: std::mem::take(&mut extra.notice).then_some(true),
         language: opts.language.map(str::to_string),
         dropped_per_minute: (extra.dropped as f64 / dt * 60.0).round() as i32,
-        gpu_percent: (extra.gpu_ms / (dt * 1000.0) * 100.0).clamp(0.0, 100.0),
+        // The kernel's per-process engine busy time; the time spent in video work where it is not published.
+        gpu_percent: gpu_real.unwrap_or_else(|| (extra.gpu_ms / (dt * 1000.0) * 100.0).clamp(0.0, 100.0)),
         cpu_percent: cpu,
         memory_bytes: mem,
         ..Default::default()

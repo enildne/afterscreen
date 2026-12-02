@@ -5,6 +5,58 @@ use std::time::Instant;
 pub struct ProcessMetrics {
     last_cpu: f64,
     last_wall: Instant,
+    last_engines: Option<std::collections::HashMap<String, u64>>,
+    last_gpu_wall: Instant,
+}
+
+/// One DRM client's engine counters from `/proc/<pid>/fdinfo/<fd>` (i915): busy time in ns per engine
+/// and how many units the engine has (the two video decode/encode engines count 2).
+#[derive(Debug, Default, PartialEq)]
+pub struct DrmClient {
+    pub id: u64,
+    pub busy_ns: Vec<(String, u64)>,
+    pub capacity: Vec<(String, u64)>,
+}
+
+pub fn parse_drm_fdinfo(text: &str) -> Option<DrmClient> {
+    let mut c = DrmClient::default();
+    let mut driver = false;
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once(':') else { continue };
+        let v = v.trim();
+        if k == "drm-driver" { driver = true; }
+        else if k == "drm-client-id" { c.id = v.parse().ok()?; }
+        else if let Some(e) = k.strip_prefix("drm-engine-capacity-") { c.capacity.push((e.to_string(), v.parse().ok()?)); }
+        else if let Some(e) = k.strip_prefix("drm-engine-") {
+            c.busy_ns.push((e.to_string(), v.trim_end_matches(" ns").parse().ok()?));
+        }
+    }
+    (driver && !c.busy_ns.is_empty()).then_some(c)
+}
+
+/// Engine busy time of this process, summed over its DRM clients (each client once).
+fn drm_busy() -> Option<std::collections::HashMap<String, (u64, u64)>> {
+    let mut seen = std::collections::HashSet::new();
+    let mut total: std::collections::HashMap<String, (u64, u64)> = Default::default();
+    for e in std::fs::read_dir("/proc/self/fdinfo").ok()?.flatten() {
+        let Some(c) = std::fs::read_to_string(e.path()).ok().and_then(|t| parse_drm_fdinfo(&t)) else { continue };
+        if !seen.insert(c.id) { continue; }
+        for (name, ns) in &c.busy_ns {
+            let cap = c.capacity.iter().find(|(n, _)| n == name).map_or(1, |(_, v)| (*v).max(1));
+            let t = total.entry(name.clone()).or_insert((0, cap));
+            t.0 += ns;
+        }
+    }
+    (!total.is_empty()).then_some(total)
+}
+
+/// Busiest engine's share of the interval, from the busy-time deltas (capacity-aware).
+pub fn busiest_engine_percent(prev: &std::collections::HashMap<String, u64>, now: &std::collections::HashMap<String, (u64, u64)>, wall_s: f64) -> f64 {
+    if wall_s <= 0.0 { return 0.0; }
+    now.iter().map(|(name, (ns, cap))| {
+        let d = ns.saturating_sub(*prev.get(name).unwrap_or(ns)) as f64;
+        d / (wall_s * 1e9 * *cap as f64) * 100.0
+    }).fold(0.0, f64::max).min(100.0)
 }
 
 fn cpu_seconds() -> f64 {
@@ -26,7 +78,7 @@ impl Default for ProcessMetrics {
 }
 
 impl ProcessMetrics {
-    pub fn new() -> Self { Self { last_cpu: cpu_seconds(), last_wall: Instant::now() } }
+    pub fn new() -> Self { Self { last_cpu: cpu_seconds(), last_wall: Instant::now(), last_engines: None, last_gpu_wall: Instant::now() } }
 
     /// CPU % since the previous sample (can exceed 100 on several cores) and resident memory.
     pub fn sample(&mut self) -> (f64, u64) {
@@ -36,6 +88,21 @@ impl ProcessMetrics {
         self.last_cpu = cpu;
         self.last_wall = wall;
         (pct, resident_bytes())
+    }
+}
+
+impl ProcessMetrics {
+    /// How busy the GPU was with this process's work since the previous call: the busiest engine
+    /// (render, copy, video, video-enhance) from the kernel's per-process counters. `None` where the
+    /// driver does not publish them (the caller then falls back to a time estimate).
+    pub fn gpu_percent(&mut self) -> Option<f64> {
+        let now = drm_busy()?;
+        let wall = Instant::now();
+        let dt = wall.duration_since(self.last_gpu_wall).as_secs_f64();
+        let pct = self.last_engines.as_ref().map(|p| busiest_engine_percent(p, &now, dt));
+        self.last_engines = Some(now.iter().map(|(k, (ns, _))| (k.clone(), *ns)).collect());
+        self.last_gpu_wall = wall;
+        pct
     }
 }
 
@@ -96,6 +163,29 @@ impl ThreadCpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FDINFO: &str = "pos:\t0\ndrm-driver:\ti915\ndrm-client-id:\t660\ndrm-engine-render:\t4599207340 ns\ndrm-engine-copy:\t0 ns\ndrm-engine-video:\t1000 ns\ndrm-engine-capacity-video:\t2\ndrm-total-system0:\t5 KiB\n";
+
+    #[test]
+    fn reads_engine_counters_from_fdinfo() {
+        let c = parse_drm_fdinfo(FDINFO).unwrap();
+        assert_eq!(c.id, 660);
+        assert_eq!(c.busy_ns[0], ("render".to_string(), 4599207340));
+        assert_eq!(c.capacity, vec![("video".to_string(), 2)]);
+        assert!(parse_drm_fdinfo("pos:\t0\nflags:\t02\n").is_none(), "not a DRM file");
+    }
+
+    #[test]
+    fn busiest_engine_share_respects_capacity() {
+        let prev = [("render".to_string(), 0u64), ("video".to_string(), 0u64)].into_iter().collect();
+        let now = [("render".to_string(), (200_000_000u64, 1u64)), ("video".to_string(), (800_000_000u64, 2u64))].into_iter().collect();
+        // render 20%, video 800 ms over 2 units in 1 s = 40%
+        assert!((busiest_engine_percent(&prev, &now, 1.0) - 40.0).abs() < 1e-9);
+        // a counter that went backwards (client closed) is not negative
+        let now2 = [("render".to_string(), (0u64, 1u64))].into_iter().collect();
+        let prev2 = [("render".to_string(), 5u64)].into_iter().collect();
+        assert_eq!(busiest_engine_percent(&prev2, &now2, 1.0), 0.0);
+    }
 
     #[test]
     fn busy_loop_shows_cpu_and_memory_is_nonzero() {

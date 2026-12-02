@@ -6,6 +6,7 @@ use crate::sys::*;
 use std::sync::Arc;
 
 const fn fourcc(a: u8, b: u8, c: u8, d: u8) -> u32 { (a as u32) | (b as u32) << 8 | (c as u32) << 16 | (d as u32) << 24 }
+pub const FOURCC_NV12: u32 = fourcc(b'N', b'V', b'1', b'2');
 pub const FOURCC_P010: u32 = fourcc(b'P', b'0', b'1', b'0');
 pub const FOURCC_BGRX: u32 = fourcc(b'B', b'G', b'R', b'X');
 
@@ -18,6 +19,8 @@ pub struct EncoderConfig {
     pub bitrate_bps: u32,
     /// Fixed quantiser (constant QP): predictable quality, bitrate follows the content.
     pub qp: Option<u32>,
+    /// HEVC Main 10 (P010) when true; Main (8-bit NV12) for receivers that cannot decode 10-bit.
+    pub ten_bit: bool,
 }
 
 /// One encoded picture, ready for a VideoFrame message.
@@ -115,8 +118,10 @@ fn pack(fields: &[(u32, u32)]) -> u32 {
 
 impl HevcEncoder {
     pub fn new(dev: Arc<Device>, cfg: EncoderConfig) -> Result<Self, VaError> {
-        let geometry = Geometry { width: cfg.width, height: cfg.height };
+        let geometry = Geometry { width: cfg.width, height: cfg.height, ten_bit: cfg.ten_bit };
         let coded = geometry.coded();
+        let (rt, fourcc, profile) = if cfg.ten_bit { (VA_RT_FORMAT_YUV420_10, FOURCC_P010, VAProfile_VAProfileHEVCMain10) }
+                                    else { (VA_RT_FORMAT_YUV420, FOURCC_NV12, VAProfile_VAProfileHEVCMain) };
         unsafe {
             // Video processing: BGRx -> P010.
             let mut vpp_cfg = 0;
@@ -125,21 +130,21 @@ impl HevcEncoder {
             check("vaCreateContext(vpp)", vaCreateContext(dev.dpy, vpp_cfg, coded.0 as i32, coded.1 as i32, VA_PROGRESSIVE as i32, std::ptr::null_mut(), 0, &mut vpp_ctx))?;
 
             let rgb = surface(&dev, VA_RT_FORMAT_RGB32, FOURCC_BGRX, cfg.width, cfg.height)?;
-            let yuv = surface(&dev, VA_RT_FORMAT_YUV420_10, FOURCC_P010, coded.0, coded.1)?;
+            let yuv = surface(&dev, rt, fourcc, coded.0, coded.1)?;
             let recon = [
-                surface(&dev, VA_RT_FORMAT_YUV420_10, FOURCC_P010, coded.0, coded.1)?,
-                surface(&dev, VA_RT_FORMAT_YUV420_10, FOURCC_P010, coded.0, coded.1)?,
+                surface(&dev, rt, fourcc, coded.0, coded.1)?,
+                surface(&dev, rt, fourcc, coded.0, coded.1)?,
             ];
 
             // Encode: HEVC Main10, low power (VDEnc), CBR, with packed headers from us.
             let mut attribs = [
-                VAConfigAttrib { type_: VAConfigAttribType_VAConfigAttribRTFormat, value: VA_RT_FORMAT_YUV420_10 },
+                VAConfigAttrib { type_: VAConfigAttribType_VAConfigAttribRTFormat, value: rt },
                 VAConfigAttrib { type_: VAConfigAttribType_VAConfigAttribRateControl, value: if cfg.qp.is_some() { VA_RC_CQP } else { VA_RC_CBR } },
                 VAConfigAttrib { type_: VAConfigAttribType_VAConfigAttribEncPackedHeaders,
                                  value: VA_ENC_PACKED_HEADER_SEQUENCE | VA_ENC_PACKED_HEADER_PICTURE | VA_ENC_PACKED_HEADER_SLICE },
             ];
             let mut enc_cfg = 0;
-            check("vaCreateConfig(enc)", vaCreateConfig(dev.dpy, VAProfile_VAProfileHEVCMain10, VAEntrypoint_VAEntrypointEncSliceLP,
+            check("vaCreateConfig(enc)", vaCreateConfig(dev.dpy, profile, VAEntrypoint_VAEntrypointEncSliceLP,
                 attribs.as_mut_ptr(), attribs.len() as i32, &mut enc_cfg))?;
             let mut targets = [yuv, recon[0], recon[1]];
             let mut enc_ctx = 0;
@@ -236,6 +241,7 @@ impl HevcEncoder {
     /// Read back the converted picture's Y plane (10-bit values, row-major, visible size) and the
     /// first Cb/Cr pair. For tests: this is what the encoder will compress.
     pub fn read_converted(&mut self) -> Result<(Vec<u16>, (u16, u16)), VaError> {
+        if !self.cfg.ten_bit { return Err(VaError::Other("read_converted is for the 10-bit encoder".into())); }
         unsafe {
             let mut fmt: VAImageFormat = std::mem::zeroed();
             fmt.fourcc = FOURCC_P010;
@@ -368,8 +374,8 @@ impl HevcEncoder {
                 seq.seq_fields.value = pack(&[
                     (1, 2),  // chroma_format_idc
                     (0, 1),  // separate_colour_plane_flag
-                    (2, 3),  // bit_depth_luma_minus8
-                    (2, 3),  // bit_depth_chroma_minus8
+                    (if self.cfg.ten_bit { 2 } else { 0 }, 3),  // bit_depth_luma_minus8
+                    (if self.cfg.ten_bit { 2 } else { 0 }, 3),  // bit_depth_chroma_minus8
                     (0, 1),  // scaling_list_enabled_flag
                     (0, 1),  // strong_intra_smoothing_enabled_flag (not supported by the GPU)
                     (1, 1),  // amp_enabled_flag
@@ -441,7 +447,7 @@ impl HevcEncoder {
                 Ok(())
             };
             if idr {
-                let (v, s, p) = (hevc::vps_annexb(), hevc::sps_annexb(self.geometry), hevc::pps_annexb(self.init_qp()));
+                let (v, s, p) = (hevc::vps_annexb(self.geometry.ten_bit), hevc::sps_annexb(self.geometry), hevc::pps_annexb(self.init_qp()));
                 packed(VAEncPackedHeaderType_VAEncPackedHeaderSequence, &[v.clone(), s.clone(), p.clone()].concat(), &mut bufs, &mut to_free)?;
                 stream_head = [v, s, p].concat();
             }
