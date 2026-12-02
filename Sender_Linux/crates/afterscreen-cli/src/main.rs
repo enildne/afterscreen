@@ -29,8 +29,12 @@ const USAGE: &str = "usage:
   afterscreen stream <host> <port> [--peer <id>] [--connector eDP-1|virtual:2880x1620] [--fps 60] [--path auto|tile|hybrid] [--gpu on|off] [--record file] [--brightness on] [--brightness-file f] [--sound on] [--sound-file f] [--language korean|english|off] [--seconds N]   (Enter stops)
   afterscreen pairs
   afterscreen replay <recording> [--png-every N] [--out dir]   (composite a --record file like the receiver; checks the protocol rules)
-  afterscreen run [--name receiver] [--connector eDP-1|virtual:2880x1620] [--fps 60] [--path auto|tile|hybrid] [--gpu on|off]
+  afterscreen run [--name receiver | --id receiver-id] [--addr ip] [--connector eDP-1|virtual:2880x1620] [--fps 60] [--path auto|tile|hybrid] [--gpu on|off] [--sound on] [--brightness on] [--language korean|english|off]
       finds a receiver, connects, streams, and reconnects when the link drops (Enter or Ctrl-C ends it)
+  afterscreen tray [--open]
+      tray icon: starts the web page's server when none runs, shows state, start/stop, opens the page (a second one just opens the page)
+  afterscreen ui [--port N]
+      local web page (127.0.0.1, behind a token kept in the config folder): receivers, connect, statistics, pairing code, settings
   afterscreen vq-encode [--qp N | --mbps N] [--frames N] [--step PX]   (video quality test on a real screen frame)
   afterscreen vq-compare [W H]   (after ffmpeg decoded out/vq.h265 to out/vq.p010)
   afterscreen gpu-diff-test [connector] [seconds]   (GPU change detection against the CPU one, on live frames)
