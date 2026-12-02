@@ -19,3 +19,4 @@ libc = "0.2"
 afterscreen-vaapi = { path = "../afterscreen-vaapi" }
 rayon = "1"
 afterscreen-gpu = { path = "../afterscreen-gpu" }
+png = "0.17"

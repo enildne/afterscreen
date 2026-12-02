@@ -228,3 +228,71 @@ mod hybrid {
         assert_eq!(formats(&r.frame.unwrap().payload), (0, 0, 4));
     }
 }
+
+mod replay {
+    use afterscreen_tiles::replay::Canvas;
+    use afterscreen_tiles::{Compression, Frame, Policy, TileEncoder};
+
+    fn picture(w: usize, h: usize) -> Vec<u8> {
+        (0..w * h).flat_map(|i| { let (x, y) = (i % w, i / w); let v = ((x * 3 + y * 2) % 256) as u8; [v, 255 - v, v / 3, 255] }).collect()
+    }
+
+    fn max_err(rgb: &[u8], bgra: &[u8]) -> i32 {
+        rgb.chunks_exact(3).zip(bgra.chunks_exact(4)).map(|(a, b)| (0..3).map(|c| (a[c] as i32 - b[2 - c] as i32).abs()).max().unwrap()).max().unwrap()
+    }
+
+    /// What the encoder sends, the replayer reconstructs: stored and LZ4, odd sizes.
+    #[test]
+    fn encoder_to_canvas_roundtrip() {
+        for (w, h, comp) in [(256usize, 128usize, Compression::None), (203, 101, Compression::All), (64, 64, Compression::All)] {
+            let pic = picture(w, h);
+            let mut enc = TileEncoder::new();
+            let policy = Policy { congested: false, bc7_motion_limit: 0, settle_limit: usize::MAX };
+            let f = enc.encode_adaptive_ex(&Frame::packed(&pic, w, h), 0, 0.0, policy, comp, false).frame.unwrap();
+            let mut canvas = Canvas::new(w as i32, h as i32);
+            let a = canvas.apply(&f.payload).unwrap();
+            assert_eq!(a.bc_tiles, canvas.geometry.tile_count());
+            let e = max_err(&canvas.rgb, &pic);
+            assert!(e <= 12, "{w}x{h}: BC7 error {e}"); // a smooth picture, mode 6
+        }
+    }
+
+    #[test]
+    fn video_runs_turn_the_mask_on_and_bc_runs_turn_it_off() {
+        let (w, h) = (128, 64);
+        let mut pic = picture(w, h);
+        let mut enc = TileEncoder::new();
+        let policy = Policy { congested: false, bc7_motion_limit: 0, settle_limit: usize::MAX };
+        let mut canvas = Canvas::new(w as i32, h as i32);
+        canvas.apply(&enc.encode_adaptive_ex(&Frame::packed(&pic, w, h), 0, 0.0, policy, Compression::None, true).frame.unwrap().payload).unwrap();
+        pic[0] ^= 0x40; // tile 0 changes after a pause: BC7
+        pic[4] ^= 0x40;
+        canvas.apply(&enc.encode_adaptive_ex(&Frame::packed(&pic, w, h), 1, 5.0, policy, Compression::None, true).frame.unwrap().payload).unwrap();
+        assert!(!canvas.masked[0]);
+        pic[8] ^= 0x40; // changes again 20 ms later: moving, carried by video
+        let f = enc.encode_adaptive_ex(&Frame::packed(&pic, w, h), 2, 5.02, policy, Compression::None, true).frame.unwrap();
+        let a = canvas.apply(&f.payload).unwrap();
+        assert_eq!((a.video_tiles_on, canvas.masked[0]), (1, true));
+        // composite: the masked tile comes from the video picture, the other from the canvas
+        let video = vec![200u8; w * h * 3];
+        let c = canvas.composite(Some(&video));
+        assert_eq!(&c[..3], &[200, 200, 200]);
+        assert_ne!(&c[64 * 3..64 * 3 + 3], &[200, 200, 200]);
+        // settle: BC7 takes the tile back
+        let e = enc.refine(3, 5.3, usize::MAX, Compression::None).unwrap();
+        canvas.apply(&e.payload).unwrap();
+        assert!(!canvas.masked[0]);
+    }
+
+    #[test]
+    fn damaged_frames_are_errors_not_panics() {
+        let (w, h) = (128, 64);
+        let pic = picture(w, h);
+        let mut enc = TileEncoder::new();
+        let policy = Policy { congested: false, bc7_motion_limit: 0, settle_limit: usize::MAX };
+        let f = enc.encode_adaptive_ex(&Frame::packed(&pic, w, h), 0, 0.0, policy, Compression::None, false).frame.unwrap();
+        let mut canvas = Canvas::new(w as i32, h as i32);
+        assert!(canvas.apply(&f.payload[..f.payload.len() - 100]).is_err());
+        assert!(Canvas::new(64, 64).apply(&f.payload).is_err()); // wrong picture size
+    }
+}

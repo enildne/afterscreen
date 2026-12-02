@@ -26,6 +26,26 @@ const START_QP: u32 = 20;
 const MIN_QP: u32 = 16;
 const MAX_QP: u32 = 34;
 
+/// Send a picture-carrying message, and keep a copy in the recording when there is one.
+fn emit(conn: &Connection, rec: &mut Option<std::io::BufWriter<std::fs::File>>, f: Frame) {
+    if let Some(w) = rec {
+        use std::io::Write;
+        let _ = w.write_all(&f.encode());
+    }
+    conn.send(&f);
+}
+
+/// `--language` values to what the receiver's `Language` enum understands. It reads only "english" and
+/// "korean" (the Windows sender's "ko" is ignored there).
+pub fn language_value(v: &str) -> Result<Option<&'static str>, String> {
+    match v.to_lowercase().as_str() {
+        "korean" | "ko" => Ok(Some("korean")),
+        "english" | "en" => Ok(Some("english")),
+        "off" | "none" | "system" => Ok(None),
+        o => Err(format!("--language korean|english|off, not {o}")),
+    }
+}
+
 /// Counters the HUD needs that do not belong to the encoders.
 #[derive(Default)]
 struct Extra {
@@ -33,6 +53,17 @@ struct Extra {
     dropped: u64,
     /// Time the GPU video work took (upload, convert, encode, wait): the share of wall time is the GPU %.
     gpu_ms: f64,
+    /// One pass of the loop (diff, classify, encode, send): total, worst, how many took longer than a frame.
+    work_ms: f64,
+    worst_ms: f64,
+    slow: u64,
+    passes: u64,
+    /// The quality notice fires once; the next stats message carries it.
+    notice: bool,
+    /// Parts of a pass, to see which one is slow.
+    diff_ms: f64,
+    video_ms: f64,
+    tile_ms: f64,
 }
 
 /// Which path to take. Auto uses the hybrid path (motion through the GPU's HEVC encoder) when the
@@ -42,6 +73,15 @@ pub enum PathChoice { #[default] Auto, Tile, Hybrid }
 
 pub struct StreamOptions {
     pub path: PathChoice,
+    /// The UI language the receiver should follow, as its `Language` raw value ("english" or "korean");
+    /// `None` leaves the receiver's language alone.
+    pub language: Option<&'static str>,
+    /// Send the panel brightness so the receiver can follow it. Off by default: it dims or brightens the
+    /// receiver's own screen.
+    pub brightness: bool,
+    /// Write the picture messages that are sent (Config, VideoParams, VideoFrame, TileFrame) to this file,
+    /// as wire frames, for `afterscreen replay`.
+    pub record: Option<String>,
     /// Find changed tiles on the GPU (needs DMA-BUF capture); the CPU path is the fallback.
     pub gpu: bool,
     pub connector: String,
@@ -130,7 +170,11 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
         test: false,
         frame_rate: fps,
     };
-    conn.send(&Frame::new(MessageType::Config, encode_json(&config)));
+    let mut rec: Option<std::io::BufWriter<std::fs::File>> = opts.record.as_ref().and_then(|p| match std::fs::File::create(p) {
+        Ok(f) => { println!("recording the picture messages to {p}"); Some(std::io::BufWriter::new(f)) }
+        Err(e) => { println!("cannot record to {p}: {e}"); None }
+    });
+    emit(&conn, &mut rec, Frame::new(MessageType::Config, encode_json(&config)));
     // Receiver 8-bit step smoothing level: Normal, as the Windows sender starts with.
     conn.send(&Frame::new(MessageType::Deband, vec![afterscreen_protocol::receiver_messages::Deband::Normal as u8]));
     let required = cable_score::required_gbps(Some(&config));
@@ -196,6 +240,23 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
         }).expect("spawn cursor")
     };
 
+    // Panel brightness (opt-in): sent when it changes, so the receiver can follow the slider.
+    let brightness_thread = opts.brightness.then(|| {
+        let (stop, tx) = (cursor_stop.clone(), conn.sender());
+        thread::Builder::new().name("as-brightness".into()).spawn(move || {
+            let mut last: Option<f64> = None;
+            while !stop.load(Ordering::Relaxed) {
+                if let Some(l) = crate::brightness::read_level() {
+                    if last.map_or(true, |p| (p - l).abs() >= 0.005) {
+                        last = Some(l);
+                        tx.send(&Frame::new(MessageType::Brightness, wire::brightness_encode(wire::PanelLight { nits: None, level: l })));
+                    }
+                }
+                for _ in 0..5 { if stop.load(Ordering::Relaxed) { return; } thread::sleep(Duration::from_millis(100)); }
+            }
+        }).expect("spawn brightness")
+    });
+
     // Reader: answer pings, remember receiver stats, notice the end.
     let ended: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let rstats: Arc<Mutex<Option<ReceiverStats>>> = Arc::new(Mutex::new(None));
@@ -230,6 +291,7 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
     let mut metrics = crate::metrics::ProcessMetrics::new();
     let mut gated_window = 0u64;
     let mut extra = Extra::default();
+    let mut notice = crate::quality_notice::QualityNotice::default();
     let mut zero_copy = std::env::var_os("AFTERSCREEN_NO_ZEROCOPY").is_none();
     // Mac PathPolicy budgets, in 64x64 tiles per frame interval (BC7 is one byte per pixel).
     let tile_bytes = 64.0 * 64.0;
@@ -242,6 +304,7 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
     let started = Instant::now();
     let mut last_send = Instant::now() - interval;
     let mut last_ping = Instant::now();
+    let mut last_take = Instant::now();
     let (mut video_bytes_w, mut last_qp_check, mut gated_at_check) = (0u64, Instant::now(), 0u64);
     let mut last_stat = Instant::now();
     let (mut frame_index, mut sent, mut gated, mut captured) = (0u32, 0u64, 0u64, 0u64);
@@ -271,6 +334,7 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
                 } else if vbps < budget * 0.5 && q > MIN_QP {
                     v.set_qp(q - 1);
                 }
+                if notice.update(crate::quality_notice::share(v.qp(), START_QP, MAX_QP)) { extra.notice = true; }
                 if opts.verbose && v.qp() != q {
                     println!("video qp {} -> {} (video {:.0} Mbit/s of {:.0} budget)", q, v.qp(), vbps / 1e6, budget / 1e6);
                 }
@@ -309,7 +373,7 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
                         } else { enc.refine(frame_index, now_s, settle_limit, Compression::None) };
                         if let Some(e) = refined {
                             raw_w += e.raw_bytes; wire_w += e.wire_bytes;
-                            conn.send(&Frame::new(MessageType::TileFrame, e.payload));
+                            emit(&conn, &mut rec, Frame::new(MessageType::TileFrame, e.payload));
                             frame_index = frame_index.wrapping_add(1);
                             sent += 1; sent_w += 1;
                             last_send = Instant::now();
@@ -323,7 +387,11 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
         };
         captured += 1 + frame.skipped;
         cap_w += 1 + frame.skipped;
-        extra.dropped += frame.skipped;
+        // A frame overwritten while we were on schedule is the compositor making more than `fps` a second
+        // (Mutter ignores the requested maximum), not a loss. Only frames lost while the loop ran late count
+        // as dropped, which is what the Mac sender's capture (limited to the stream rate) would report.
+        if last_take.elapsed() > interval.mul_f64(1.5) { extra.dropped += frame.skipped; }
+        last_take = Instant::now();
 
         // Gate (Mac FrameGate): never queue behind a busy link; the encoder's reference stays put, so
         // what changed meanwhile is sent with the next frame.
@@ -347,6 +415,7 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
         let r = match (cur_snap, gpu_sink.as_ref()) {
             (Some(cur), Some(sink)) => {
                 // Which tiles changed: the GPU compares this snapshot with the reference one.
+                let td = Instant::now();
                 let flags = match ref_snap {
                     None => vec![true; geometry.tile_count()],
                     Some(rs) => match sink.with(|t| t.diff(cur, rs)) {
@@ -358,9 +427,12 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
                         }
                     },
                 };
+                extra.diff_ms += td.elapsed().as_secs_f64() * 1000.0;
                 // Classify without pixels, then encode what is sent: BC7 on the GPU.
+                let tt = Instant::now();
                 let cls = enc.classify_external(geometry, flags, now_s, p, hybrid);
                 let tile = crate::gpu_path::encode_frame(sink, cur, &geometry, frame_index, &cls.marks, compression);
+                extra.tile_ms += tt.elapsed().as_secs_f64() * 1000.0;
                 afterscreen_tiles::Adaptive { frame: tile, moving: cls.moving, changed: cls.changed }
             }
             _ => {
@@ -401,11 +473,12 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
             if vf.keyframe {
                 let sets = v.parameter_sets();
                 let refs: Vec<&[u8]> = sets.iter().map(|x| x.as_slice()).collect();
-                conn.send(&Frame::new(MessageType::VideoParams, wire::video_params(VideoCodec::Hevc, &refs)));
+                emit(&conn, &mut rec, Frame::new(MessageType::VideoParams, wire::video_params(VideoCodec::Hevc, &refs)));
             }
             extra.gpu_ms += tv.elapsed().as_secs_f64() * 1000.0;
+            extra.video_ms += tv.elapsed().as_secs_f64() * 1000.0;
             video_bytes_w += vf.avcc.len() as u64;
-            conn.send(&Frame::new(MessageType::VideoFrame, wire::video_frame(vf.keyframe, &vf.avcc)));
+            emit(&conn, &mut rec, Frame::new(MessageType::VideoFrame, wire::video_frame(vf.keyframe, &vf.avcc)));
             video_sent = true;
         }
         let mut sent_something = video_sent;
@@ -414,11 +487,11 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
             raw_w += e.raw_bytes;
             wire_w += e.wire_bytes;
             last_raw = e.raw_bytes;
-            conn.send(&Frame::new(MessageType::TileFrame, e.payload));
+            emit(&conn, &mut rec, Frame::new(MessageType::TileFrame, e.payload));
             sent_something = true;
         } else if video_sent {
             // The video frame is shown by a tile frame; nothing to add, so it only presents.
-            conn.send(&Frame::new(MessageType::TileFrame, tile_frame::empty(frame_index, &geometry)));
+            emit(&conn, &mut rec, Frame::new(MessageType::TileFrame, tile_frame::empty(frame_index, &geometry)));
         }
         // The reference becomes this capture, without a copy.
         match (cur_snap, gpu_sink.as_ref()) {
@@ -436,11 +509,18 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
             sent += 1;
             sent_w += 1;
         }
+        let pass_ms = t.elapsed().as_secs_f64() * 1000.0;
+        extra.work_ms += pass_ms;
+        extra.passes += 1;
+        if pass_ms > extra.worst_ms { extra.worst_ms = pass_ms; }
+        if pass_ms > interval.as_secs_f64() * 1000.0 { extra.slow += 1; }
         stats_tick(&conn, opts, &mut last_stat, &rstats, &config, required, &mut sent_w, &mut cap_w, &mut enc_ms_w, &mut dirty_w, &mut raw_w, &mut wire_w, &mut n_enc, &mut prev_retrans, &mut prev_segs, gated, &mut total_bytes, enc.lossy_tiles(), iface.as_deref(), &mut metrics, &mut gated_window, hybrid.then_some(video_bitrate), &mut extra);
     };
 
+    if let Some(w) = rec.as_mut() { use std::io::Write; let _ = w.flush(); }
     cursor_stop.store(true, Ordering::Relaxed);
     let _ = cursor_thread.join();
+    if let Some(t) = brightness_thread { let _ = t.join(); }
     conn.send(&Frame::new(MessageType::Bye, encode_json(&Bye { reason: "stream ended".into(), ..Default::default() })));
     conn.close_after_flush("stream ended");
     let _ = captured;
@@ -492,6 +572,8 @@ fn stats_tick(
         lossy_tiles: lossy as i32,
         // The receiver reads a missing value as "the video encoder failed, tiles instead".
         video_bitrate: video_target,
+        congestion_notice: std::mem::take(&mut extra.notice).then_some(true),
+        language: opts.language.map(str::to_string),
         dropped_per_minute: (extra.dropped as f64 / dt * 60.0).round() as i32,
         gpu_percent: (extra.gpu_ms / (dt * 1000.0) * 100.0).clamp(0.0, 100.0),
         cpu_percent: cpu,
@@ -501,13 +583,17 @@ fn stats_tick(
     conn.send(&Frame::new(MessageType::SenderStats, encode_json(&stats)));
     if opts.verbose {
         let r = rstats.lock().unwrap().clone();
-        println!("cap {:5.1} fps  sent {:5.1} fps  enc {:5.1} ms  dirty {:5.1}%  {:6.1} Mbit/s  cpu {:.0}%  gpu {:.0}%  drop {}/min  rtt {:.2} ms  retrans {:.2}%  gated {}  lossy {}{}",
-            stats.capture_fps, stats.sent_fps, stats.encode_ms, stats.dirty_percent, bps / 1e6, cpu, stats.gpu_percent, stats.dropped_per_minute, rtt_ms, retrans_pct, gated, lossy,
+        println!("cap {:5.1} fps  sent {:5.1} fps  enc {:5.1} ms  dirty {:5.1}%  {:6.1} Mbit/s  cpu {:.0}%  gpu {:.0}%  drop {}/min  pass {:.1}/{:.0} ms (diff {:.1} tiles {:.1} video {:.1}) slow {}  rtt {:.2} ms  retrans {:.2}%  gated {}  lossy {}{}",
+            stats.capture_fps, stats.sent_fps, stats.encode_ms, stats.dirty_percent, bps / 1e6, cpu, stats.gpu_percent, stats.dropped_per_minute,
+            extra.work_ms / extra.passes.max(1) as f64, extra.worst_ms, extra.diff_ms / extra.passes.max(1) as f64,
+            extra.tile_ms / extra.passes.max(1) as f64, extra.video_ms / extra.passes.max(1) as f64, extra.slow, rtt_ms, retrans_pct, gated, lossy,
             r.map(|r| format!("  | recv {:.1} fps, shown {:.1} fps, upload {:.1} ms", r.received_fps, r.displayed_fps, r.upload_ms)).unwrap_or_default());
     }
     *gated_window = gated;
     extra.dropped = 0;
     extra.gpu_ms = 0.0;
+    extra.work_ms = 0.0; extra.worst_ms = 0.0; extra.slow = 0; extra.passes = 0;
+    extra.diff_ms = 0.0; extra.video_ms = 0.0; extra.tile_ms = 0.0;
     *sent_w = 0; *cap_w = 0; *enc_ms = 0.0; *dirty = 0; *raw = 0; *wire = 0; *n_enc = 0;
 }
 
@@ -520,4 +606,26 @@ fn encode_png(b: &CursorBitmap) -> Option<Vec<u8>> {
     w.write_image_data(&b.rgba).ok()?;
     w.finish().ok()?;
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn language_values_are_the_receivers_raw_values() {
+        assert_eq!(language_value("korean"), Ok(Some("korean")));
+        assert_eq!(language_value("ko"), Ok(Some("korean")));
+        assert_eq!(language_value("English"), Ok(Some("english")));
+        assert_eq!(language_value("off"), Ok(None));
+        assert!(language_value("klingon").is_err());
+    }
+
+    #[test]
+    fn the_language_travels_in_the_sender_stats() {
+        let s = SenderStats { language: Some("korean".into()), ..Default::default() };
+        let j: serde_json::Value = serde_json::from_slice(&encode_json(&s)).unwrap();
+        assert_eq!(j["language"], "korean");
+        assert!(serde_json::to_value(SenderStats::default()).unwrap().get("language").is_none());
+    }
 }
