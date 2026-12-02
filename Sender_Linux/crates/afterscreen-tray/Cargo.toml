@@ -1,0 +1,14 @@
+[package]
+name = "afterscreen-tray"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "afterscreen-tray"
+path = "src/main.rs"
+
+[dependencies]
+afterscreen-supervisor = { path = "../afterscreen-supervisor" }
+ksni = { version = "0.3", features = ["blocking"] }
+libc = "0.2"

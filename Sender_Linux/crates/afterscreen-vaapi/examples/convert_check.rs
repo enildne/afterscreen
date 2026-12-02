@@ -5,7 +5,7 @@ use std::sync::Arc;
 fn main() {
     let dev = Arc::new(Device::open_intel().expect("intel device"));
     let (w, h) = (256u32, 128u32);
-    let mut enc = HevcEncoder::new(dev, EncoderConfig { width: w, height: h, fps: 60, bitrate_bps: 10_000_000, qp: None }).expect("encoder");
+    let mut enc = HevcEncoder::new(dev, EncoderConfig { width: w, height: h, fps: 60, bitrate_bps: 10_000_000, qp: None, ten_bit: true }).expect("encoder");
     println!("{:>14} {:>12} {:>10} {:>12}", "input RGB", "Y (10 bit)", "expect Y", "Cb,Cr");
     // BT.709 limited range: Y = 64 + 876 * (0.2126 R + 0.7152 G + 0.0722 B) / 255
     let expect = |r: f64, g: f64, b: f64| 64.0 + 876.0 * (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;

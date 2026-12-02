@@ -23,7 +23,9 @@ Everything below was run on that setup; nothing else is verified. See `docs/NEXT
 | Brightness follow | `--brightness on` (opt-in: it changes the receiver's own brightness); reads `/sys/class/backlight` |
 | Receiver language | sends `korean` by default so the receiver's UI follows it (`--language english|off` to change); the receiver reads only `english` / `korean` |
 | Quality notice | sent when the video quantiser had to rise a lot for 5 s (Mac rule), at most every 10 min |
-| Sound, tray UI | not done |
+| Browser UI (`afterscreen ui`) | choose receiver, connect/disconnect, live statistics, pairing code, settings (local page, token-protected) |
+| Tray icon (`afterscreen-tray`) | first version, not hand-tested |
+| Sound | not done |
 
 Measured (full-screen video, 2880x1620 at 60 fps, wired): CPU 141% at the start of the CPU work, 6% now.
 Sent and shown at 55-60 fps.
@@ -52,11 +54,19 @@ is needed: a service has no keyboard.
 Stop a running stream with SIGTERM to its pid (it sends a Bye and the receiver cleans up). Never `pkill -f` it,
 and wait about 5 seconds before starting the next one, or the receiver answers "reconnected" / "busy".
 
+### Browser UI
+
+`afterscreen ui [--port N]` prints `http://127.0.0.1:PORT/?t=TOKEN`; open it in a browser. The port defaults to 40589 (a free one if that is taken) and the token is kept in `~/.config/afterscreen-sender/ui-token` (0600), so the address stays the same after a restart. It lists the receivers it finds,
+connects (it starts `afterscreen run --id ...` as a child), shows state and statistics, asks for the pairing code when a
+receiver wants one, and edits the settings (`~/.config/afterscreen-sender/settings.json`, applied at the next connect).
+It listens on 127.0.0.1 only and every call needs the token and a local Host header. Ctrl-C ends it and the stream.
+
 ### Commands
 
 | Command | Use |
 |---|---|
 | `run [--name R] [--connector X] ...` | **one command**: find a receiver, pick the address, connect, stream, reconnect when the link drops (not after the receiver itself ended the session) |
+| `ui [--port N]` | local web page: receivers, connect, statistics, pairing code, settings |
 | `discover [s]` | find receivers |
 | `pair`, `probe`, `stream <ip> <port> [--peer id] [--connector X] [--fps N] [--path auto/tile/hybrid] [--gpu on/off] [--seconds N]` | connect, measure the link, stream |
 | `pairs` | list stored pairings (`~/.config/afterscreen-sender/`, mode 0600) |
@@ -65,7 +75,7 @@ and wait about 5 seconds before starting the next one, or the receiver answers "
 | `vq-encode`, `vq-compare` | video quality against the source (needs ffmpeg), see below |
 | `stream ... --record f.wire`, `replay f.wire [--png-every N]` | record what was sent, then composite it like the receiver (BC7/BC1, LZ4, video mask, HEVC via ffmpeg), check the protocol rules, write PNGs to `out/replay/` |
 
-Environment switches: `AFTERSCREEN_NO_GPU=1` (CPU tile path), `AFTERSCREEN_NO_ZEROCOPY=1` (upload video through the CPU),
+Environment switches: `AFTERSCREEN_NO_GPU=1` (CPU tile path), `AFTERSCREEN_MAIN8=1` (force HEVC Main 8-bit video, otherwise Main 10 when the receiver decodes it), `AFTERSCREEN_NO_ZEROCOPY=1` (upload video through the CPU),
 `AFTERSCREEN_NO_DMABUF=1` (shared-memory capture), `AFTERSCREEN_PROBE_THREADS=N`, `AFTERSCREEN_DEBUG_FRAMES=1`,
 `AFTERSCREEN_DEBUG_CURSOR=1`.
 
@@ -81,6 +91,9 @@ crates/
   afterscreen-vaapi      libva bindings, HEVC Main10 headers and encoder (VPP + VDEnc)
   afterscreen-gpu        Vulkan (ash) + WGSL (naga): DMA-BUF import, snapshot ring, diff, BC7
   afterscreen-sender     session flow, pairing store, stream loop, statistics
+  afterscreen-supervisor runs `afterscreen run` for front ends, parses its lines
+  afterscreen-web        the local web page (tiny_http)
+  afterscreen-tray       tray icon (ksni)
   afterscreen-cli        the `afterscreen` binary
 scripts/                 probe.sh, gen_testvectors.py (independent reference), tone_compare.py
 testvectors/             protocol known-answer vectors
