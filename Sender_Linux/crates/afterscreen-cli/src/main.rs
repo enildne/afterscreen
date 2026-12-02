@@ -2,7 +2,7 @@ use afterscreen_discovery as disc;
 use afterscreen_protocol::framing::{Frame, MessageType};
 use afterscreen_protocol::messages::{encode_json, Bye};
 use afterscreen_sender::session::{self, ConnectOptions};
-use afterscreen_sender::stream::{self, StreamOptions};
+use afterscreen_sender::stream::{self, PathChoice, StreamOptions};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use afterscreen_sender::store::PairingStore;
@@ -26,14 +26,23 @@ const USAGE: &str = "usage:
   afterscreen discover [seconds]
   afterscreen pair <host> <port> [--code 123456] [--peer <receiver-id>]
   afterscreen probe <host> <port> [--peer <receiver-id>]
-  afterscreen stream <host> <port> [--peer <id>] [--connector eDP-1|virtual:2880x1620] [--fps 60] [--seconds N]   (Enter stops)
+  afterscreen stream <host> <port> [--peer <id>] [--connector eDP-1|virtual:2880x1620] [--fps 60] [--path auto|tile|hybrid] [--gpu on|off] [--seconds N]   (Enter stops)
   afterscreen pairs
+  afterscreen vq-encode [--qp N | --mbps N] [--frames N] [--step PX]   (video quality test on a real screen frame)
+  afterscreen vq-compare [W H]   (after ffmpeg decoded out/vq.h265 to out/vq.p010)
+  afterscreen gpu-diff-test [connector] [seconds]   (GPU change detection against the CPU one, on live frames)
+  afterscreen gpu-bench   (GPU copy and diff speed by memory type, no capture)
+  afterscreen gpu-test [connector]   (import the capture DMA-BUF into Vulkan and check it against the CPU copy)
+  afterscreen bench-hybrid [connector] [seconds]   (where the CPU goes, no network; try Meta-0 for the virtual monitor)
+  afterscreen vaapi-info   (Intel VA-API encode capabilities)
   afterscreen cursor-test [connector] [seconds]   (print cursor updates; move the mouse)
   afterscreen bench-live [connector] [seconds] [bc7|bc1] [lz4]   (encode live frames, no network; play a video meanwhile)
   afterscreen bench-tiles [connector]   (full-frame encode speed on a live capture)
   afterscreen capture [connector] [seconds]   (writes out/frame.ppm)";
 
 fn main() {
+    // Name the worker threads so the CPU breakdown can tell them apart.
+    let _ = rayon::ThreadPoolBuilder::new().thread_name(|i| format!("as-rayon-{i}")).build_global();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let r = match args.first().map(String::as_str) {
         Some("discover") => discover(args.get(1).and_then(|s| s.parse().ok()).unwrap_or(4)),
@@ -41,6 +50,13 @@ fn main() {
         Some("probe") => connect(&args[1..], Mode::Probe),
         Some("stream") => connect(&args[1..], Mode::Stream),
         Some("pairs") => pairs(),
+        Some("gpu-test") => gpu_test(&args[1..]),
+        Some("gpu-bench") => gpu_bench(),
+        Some("gpu-diff-test") => gpu_diff_test(&args[1..]),
+        Some("bench-hybrid") => bench_hybrid(&args[1..]),
+        Some("vaapi-info") => vaapi_info(),
+        Some("vq-encode") => vq_encode(&args[1..]),
+        Some("vq-compare") => vq_compare(&args[1..]),
         Some("cursor-test") => cursor_test(&args[1..]),
         Some("bench-live") => bench_live(&args[1..]),
         Some("bench-tiles") => bench_tiles(&args[1..]),
@@ -121,7 +137,16 @@ fn connect(args: &[String], mode: Mode) -> Result<(), String> {
         }
     }
     if mode == Mode::Stream {
+        let path = match flag(args, "--path").as_deref() {
+            None | Some("auto") => PathChoice::Auto,
+            Some("tile") => PathChoice::Tile,
+            Some("hybrid") => PathChoice::Hybrid,
+            Some(o) => return Err(format!("--path auto|tile|hybrid, not {o}")),
+        };
+        let gpu = !matches!(flag(args, "--gpu").as_deref(), Some("off"));
         let opts = StreamOptions {
+            path,
+            gpu,
             connector: flag(args, "--connector").unwrap_or_else(|| "eDP-1".into()),
             fps: flag(args, "--fps").and_then(|s| s.parse().ok()).unwrap_or(60.0),
             duration: flag(args, "--seconds").and_then(|s| s.parse::<f64>().ok()).map(Duration::from_secs_f64),
@@ -278,5 +303,361 @@ fn cursor_test(args: &[String]) -> Result<(), String> {
         }
     }
     println!("{n} cursor updates in {secs:.0} s ({:.0}/s, coalesced), {shapes} shapes, x range {minx:.0}..{maxx:.0}, {frames} video frames", n as f64 / secs);
+    Ok(())
+}
+
+fn vaapi_info() -> Result<(), String> {
+    let dev = afterscreen_vaapi::Device::open_intel().map_err(|e| e.to_string())?;
+    let c = dev.capabilities().map_err(|e| e.to_string())?;
+    println!("driver: {}", c.vendor);
+    for (p, e) in &c.encode { println!("  encode {p} / {e}"); }
+    println!("HEVC Main10 rate control: {:?}", c.hevc_main10_rate_control);
+    println!("HEVC Main10 packed headers the driver accepts: {:?}", c.hevc_main10_packed_headers);
+    println!("HEVC Main10 max picture: {:?}", c.hevc_main10_max_size);
+    println!("VPP context creatable: {}", c.vpp_bgrx_to_p010);
+    Ok(())
+}
+
+/// Capture one real screen frame, make a "scroll" of it (shifted a few rows per frame), encode it with the
+/// GPU HEVC encoder, and save the stream and the source pictures for `vq-compare`.
+fn vq_encode(args: &[String]) -> Result<(), String> {
+    use afterscreen_capture::mutter::{CursorMode, MonitorCapture};
+    use afterscreen_vaapi::{Device, EncoderConfig, HevcEncoder};
+    let qp: Option<u32> = flag(args, "--qp").and_then(|s| s.parse().ok());
+    let mbps: u32 = flag(args, "--mbps").and_then(|s| s.parse().ok()).unwrap_or(200);
+    let frames: usize = flag(args, "--frames").and_then(|s| s.parse().ok()).unwrap_or(20);
+    let step: usize = flag(args, "--step").and_then(|s| s.parse().ok()).unwrap_or(9);
+    let connector = flag(args, "--connector").unwrap_or_else(|| "eDP-1".into());
+    let cap = MonitorCapture::start_target(afterscreen_capture::mutter::Target::parse(&connector)?, 60, CursorMode::Hidden).map_err(|e| e.to_string())?;
+    let f = cap.next_frame(Duration::from_secs(5)).map_err(|e| e.to_string())?;
+    drop(cap);
+    let (w, h) = (f.width, f.height);
+    if args.iter().any(|a| a == "--zerocopy") {
+        // One picture, encoded straight from its DMA-BUF; compared with the CPU copy of the same capture.
+        let d = f.dma.as_ref().ok_or("this capture has no DMA-BUF")?;
+        let dev = std::sync::Arc::new(Device::open_intel().map_err(|e| e.to_string())?);
+        let mut enc = HevcEncoder::new(dev, EncoderConfig { width: w as u32, height: h as u32, fps: 60, bitrate_bps: 0, qp: qp.or(Some(18)) })
+            .map_err(|e| e.to_string())?;
+        let e = enc.encode_dmabuf(&afterscreen_vaapi::DmaBufDesc {
+            fd: std::os::fd::AsRawFd::as_raw_fd(&d.fd), id: d.id, width: w as u32, height: h as u32,
+            stride: d.stride, offset: d.offset, size: d.size, modifier: d.modifier }, false).map_err(|e| e.to_string())?;
+        let mut base = Vec::with_capacity(w * h * 4);
+        for y in 0..h { base.extend_from_slice(&f.data[y * f.stride..y * f.stride + w * 4]); }
+        std::fs::create_dir_all("out").map_err(|e| e.to_string())?;
+        std::fs::write("out/vq.h265", &e.annexb).map_err(|e| e.to_string())?;
+        std::fs::write("out/vq_src.bgra", &base).map_err(|e| e.to_string())?;
+        println!("{w}x{h}, 1 frame via DMA-BUF import, {} bytes", e.annexb.len());
+        println!("decode:  ffmpeg -y -loglevel error -i out/vq.h265 -f rawvideo -pix_fmt p010le out/vq.p010   then: afterscreen vq-compare {w} {h}");
+        return Ok(());
+    }
+    // Pack the frame (drop the stride padding).
+    let mut base = Vec::with_capacity(w * h * 4);
+    for y in 0..h { base.extend_from_slice(&f.data[y * f.stride..y * f.stride + w * 4]); }
+    let dev = std::sync::Arc::new(Device::open_intel().map_err(|e| e.to_string())?);
+    let mut enc = HevcEncoder::new(dev, EncoderConfig { width: w as u32, height: h as u32, fps: 60, bitrate_bps: mbps * 1_000_000, qp })
+        .map_err(|e| e.to_string())?;
+    std::fs::create_dir_all("out").map_err(|e| e.to_string())?;
+    let (mut stream, mut src_all) = (Vec::new(), Vec::new());
+    let (mut bytes, mut ms) = (0usize, 0.0f64);
+    for i in 0..frames {
+        // Scroll: rows move up by `step` per frame (the picture wraps), so P frames have real motion.
+        let shift = (i * step) % h;
+        let mut pic = Vec::with_capacity(base.len());
+        for y in 0..h { let sy = (y + shift) % h; pic.extend_from_slice(&base[sy * w * 4..(sy + 1) * w * 4]); }
+        let t = std::time::Instant::now();
+        let e = enc.encode(&pic, w * 4, false).map_err(|e| e.to_string())?;
+        ms += t.elapsed().as_secs_f64() * 1000.0;
+        bytes += e.annexb.len();
+        stream.extend_from_slice(&e.annexb);
+        src_all.extend_from_slice(&pic);
+    }
+    std::fs::write("out/vq.h265", &stream).map_err(|e| e.to_string())?;
+    std::fs::write("out/vq_src.bgra", &src_all).map_err(|e| e.to_string())?;
+    println!("{w}x{h}, {frames} frames, {} : {:.1} Mbit/s at 60 fps, {:.1} ms/frame",
+        qp.map(|q| format!("CQP {q}")).unwrap_or_else(|| format!("CBR {mbps} Mbit/s")),
+        bytes as f64 * 8.0 * 60.0 / frames as f64 / 1e6, ms / frames as f64);
+    println!("decode:  ffmpeg -y -loglevel error -i out/vq.h265 -f rawvideo -pix_fmt p010le out/vq.p010   then: afterscreen vq-compare {w} {h}");
+    Ok(())
+}
+
+/// Compare the decoded stream with the source the way the receiver would show it.
+fn vq_compare(args: &[String]) -> Result<(), String> {
+    let w: usize = args.first().and_then(|s| s.parse().ok()).ok_or("W H")?;
+    let h: usize = args.get(1).and_then(|s| s.parse().ok()).ok_or("W H")?;
+    let dec = std::fs::read("out/vq.p010").map_err(|e| format!("out/vq.p010: {e}"))?;
+    let src = std::fs::read("out/vq_src.bgra").map_err(|e| format!("out/vq_src.bgra: {e}"))?;
+    let (fs_dec, fs_src) = (w * h * 3, w * h * 4);
+    let n = (dec.len() / fs_dec).min(src.len() / fs_src);
+    let rd = |f: &[u8], i: usize| u16::from_le_bytes([f[i * 2], f[i * 2 + 1]]) >> 6;
+    // Receiver, 10 bit video range, BT.709.
+    let rgb = |y: u16, cb: u16, cr: u16| -> [i32; 3] {
+        let yn = (y as f64 - 64.0) / 876.0;
+        let (u, v) = ((cb as f64 - 512.0) / 896.0, (cr as f64 - 512.0) / 896.0);
+        let c = |x: f64| (x.clamp(0.0, 1.0) * 255.0).round() as i32;
+        [c(yn + 1.5748 * v), c(yn - 0.1873 * u - 0.4681 * v), c(yn + 1.8556 * u)]
+    };
+    println!("{n} frames; per frame: worst error, pixels off by >8, light greys (225..252) pulled to >=253, tiles with a >8 step against a neighbour");
+    for k in 0..n {
+        let (d, s) = (&dec[k * fs_dec..(k + 1) * fs_dec], &src[k * fs_src..(k + 1) * fs_src]);
+        let (mut worst, mut off8, mut greys, mut grey_lost) = (0i32, 0usize, 0usize, 0usize);
+        let tiles_x = w.div_ceil(64);
+        let mut tile_err = vec![0f64; tiles_x * h.div_ceil(64)];
+        let mut tile_n = vec![0f64; tile_err.len()];
+        for y in 0..h {
+            for x in 0..w {
+                let yy = rd(d, y * w + x);
+                let uv = (w * h) + ((y / 2) * (w / 2) + x / 2) * 2;
+                let (cb, cr) = (rd(d, uv), rd(d, uv + 1));
+                let o = rgb(yy, cb, cr);
+                let i = (y * w + x) * 4;
+                let sv = [s[i + 2] as i32, s[i + 1] as i32, s[i] as i32];
+                let e = (0..3).map(|c| (o[c] - sv[c]).abs()).max().unwrap();
+                worst = worst.max(e);
+                if e > 8 { off8 += 1; }
+                if sv[0] == sv[1] && sv[1] == sv[2] && (225..=252).contains(&sv[0]) {
+                    greys += 1;
+                    if o[0] >= 253 && o[1] >= 253 && o[2] >= 253 { grey_lost += 1; }
+                }
+                let t = (y / 64) * tiles_x + x / 64;
+                tile_err[t] += (0..3).map(|c| (o[c] - sv[c]) as f64).sum::<f64>() / 3.0;
+                tile_n[t] += 1.0;
+            }
+        }
+        // Mean signed error per tile: neighbouring tiles that differ show up as boxes.
+        let mean: Vec<f64> = tile_err.iter().zip(&tile_n).map(|(e, n)| e / n).collect();
+        let ty = h.div_ceil(64);
+        let mut boxes = 0;
+        for r in 0..ty { for c in 0..tiles_x {
+            let m = mean[r * tiles_x + c];
+            if c + 1 < tiles_x && (m - mean[r * tiles_x + c + 1]).abs() > 3.0 { boxes += 1; }
+            if r + 1 < ty && (m - mean[(r + 1) * tiles_x + c]).abs() > 3.0 { boxes += 1; }
+        } }
+        println!("  frame {k:2}: worst {worst:3}, off>8 {:5.2}%, greys lost {grey_lost}/{greys}, tile boundaries with a >3 level mean step: {boxes}",
+            off8 as f64 * 100.0 / (w * h) as f64);
+    }
+    Ok(())
+}
+
+fn bench_hybrid(args: &[String]) -> Result<(), String> {
+    use afterscreen_capture::mutter::{CursorMode, MonitorCapture, Target, COPY_COUNT, COPY_NANOS};
+    use afterscreen_sender::metrics::ThreadCpu;
+    use afterscreen_tiles::{Compression, Frame, Policy, TileEncoder};
+    use afterscreen_vaapi::{Device, EncoderConfig, HevcEncoder};
+    use std::sync::atomic::Ordering::Relaxed;
+    let connector = args.first().map(String::as_str).unwrap_or("eDP-1");
+    let secs: f64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(10.0);
+    let cap = MonitorCapture::start_target(Target::parse(connector)?, 60, CursorMode::Hidden).map_err(|e| e.to_string())?;
+    let first = cap.next_frame(Duration::from_secs(5)).map_err(|e| e.to_string())?;
+    let (w, h) = (first.width, first.height);
+    let dev = std::sync::Arc::new(Device::open_intel().map_err(|e| e.to_string())?);
+    let mut venc = HevcEncoder::new(dev, EncoderConfig { width: w as u32, height: h as u32, fps: 60, bitrate_bps: 0, qp: Some(20) }).map_err(|e| e.to_string())?;
+    let mut enc = TileEncoder::new();
+    let policy = Policy { congested: false, bc7_motion_limit: 0, settle_limit: 478 };
+    let mut tc = ThreadCpu::new();
+    let started = std::time::Instant::now();
+    let (mut frames, mut moved, mut probe_ms, mut tiles_ms, mut video_ms) = (0u64, 0u64, 0.0f64, 0.0f64, 0.0f64);
+    let (c0, n0) = (COPY_COUNT.load(Relaxed), COPY_NANOS.load(Relaxed));
+    let mut pending = Some(first);
+    let mut last = std::time::Instant::now() - Duration::from_millis(20);
+    while started.elapsed().as_secs_f64() < secs {
+        let since = last.elapsed();
+        if pending.is_none() && since < Duration::from_micros(16_000) { std::thread::sleep(Duration::from_micros(16_000) - since); }
+        last = std::time::Instant::now();
+        let f = match pending.take() { Some(f) => f, None => match cap.next_frame(Duration::from_millis(100)) { Ok(f) => f, Err(_) => continue } };
+        frames += 1;
+        let pic = Frame::new(&f.data, f.width, f.height, f.stride);
+        let t = std::time::Instant::now();
+        let r = enc.encode_adaptive_nocommit(&pic, frames as u32, started.elapsed().as_secs_f64(), policy, Compression::None, true);
+        let el = t.elapsed().as_secs_f64() * 1000.0;
+        probe_ms += enc.last_probe_ms;
+        tiles_ms += el - enc.last_probe_ms;
+        if r.moving > 0 {
+            let t = std::time::Instant::now();
+            let zero = std::env::var_os("AFTERSCREEN_NO_ZEROCOPY").is_none();
+            match f.dma.as_ref().filter(|_| zero) {
+                Some(d) => { venc.encode_dmabuf(&afterscreen_vaapi::DmaBufDesc {
+                    fd: std::os::fd::AsRawFd::as_raw_fd(&d.fd), id: d.id, width: f.width as u32, height: f.height as u32,
+                    stride: d.stride, offset: d.offset, size: d.size, modifier: d.modifier }, false).map_err(|e| e.to_string())?; }
+                None => { venc.encode(&f.data, f.stride, false).map_err(|e| e.to_string())?; }
+            }
+            video_ms += t.elapsed().as_secs_f64() * 1000.0;
+            moved += 1;
+        }
+        enc.adopt(f.data, f.stride);
+    }
+    let el = started.elapsed().as_secs_f64();
+    let copies = (COPY_COUNT.load(Relaxed) - c0).max(1);
+    let copy_ms = (COPY_NANOS.load(Relaxed) - n0) as f64 / 1e6 / copies as f64;
+    println!("{w}x{h} on {connector}: {frames} frames processed in {el:.1} s ({:.0}/s), {moved} with video", frames as f64 / el);
+    println!("per frame:  capture copy {copy_ms:.2} ms  |  change detection {:.2} ms  |  tile encode {:.2} ms  |  video (upload+convert+encode) {:.2} ms (per video frame)",
+        probe_ms / frames.max(1) as f64, tiles_ms / frames.max(1) as f64, video_ms / moved.max(1) as f64);
+    println!("CPU by thread group (100% = one core):");
+    let v = tc.sample();
+    let total: f64 = v.iter().map(|x| x.1).sum();
+    for (n, c) in v.iter().take(8) { println!("  {n:18} {c:6.0}%"); }
+    println!("  {:18} {total:6.0}%", "total");
+    Ok(())
+}
+
+/// Step 1 of the GPU path: a DMA-BUF seen from a compute shader must hold the same bytes as the CPU copy.
+fn gpu_test(args: &[String]) -> Result<(), String> {
+    use afterscreen_capture::mutter::{CursorMode, MonitorCapture, Target};
+    use afterscreen_gpu::Gpu;
+    let connector = args.first().map(String::as_str).unwrap_or("eDP-1");
+    let cap = MonitorCapture::start_target(Target::parse(connector)?, 60, CursorMode::Hidden).map_err(|e| e.to_string())?;
+    let f = cap.next_frame(Duration::from_secs(5)).map_err(|e| e.to_string())?;
+    let d = f.dma.as_ref().ok_or("this capture has no DMA-BUF")?;
+    let gpu = Gpu::new_intel().map_err(|e| e.to_string())?;
+    println!("Vulkan device: {}", gpu.name);
+    for (i, f, mib) in gpu.memory_types() { println!("  memory type {i}: {f} ({mib} MiB heap)"); }
+    let t = std::time::Instant::now();
+    let src = gpu.import_dmabuf(std::os::fd::AsRawFd::as_raw_fd(&d.fd), d.size as u64).map_err(|e| e.to_string())?;
+    println!("imported {} bytes (stride {}, modifier {:#x}) in {:.2} ms", d.size, d.stride, d.modifier, t.elapsed().as_secs_f64() * 1000.0);
+    let words = f.data.len() / 4;
+    let n = words / 4096;
+    let out = gpu.create_buffer((n * 4) as u64, true).map_err(|e| e.to_string())?;
+    let pipe = gpu.pipeline(r#"
+        @group(0) @binding(0) var<storage, read> src: array<u32>;
+        @group(0) @binding(1) var<storage, read_write> out: array<u32>;
+        @compute @workgroup_size(64)
+        fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+            let i = gid.x;
+            if (i >= arrayLength(&out)) { return; }
+            var acc: u32 = 0u;
+            let base = i * 4096u;
+            for (var k = 0u; k < 4096u; k = k + 17u) { acc = acc * 31u + src[base + k]; }
+            out[i] = acc;
+        }"#, 2).map_err(|e| e.to_string())?;
+    let t = std::time::Instant::now();
+    let mut b = gpu.batch().map_err(|e| e.to_string())?;
+    b.dispatch(&pipe, &[&src, &out], [(n as u32).div_ceil(64), 1, 1]).map_err(|e| e.to_string())?;
+    b.submit().map_err(|e| e.to_string())?;
+    println!("compute over {n} blocks in {:.2} ms", t.elapsed().as_secs_f64() * 1000.0);
+    // Two references: the CPU copy made at capture time, and the same DMA-BUF read by the CPU right after the GPU.
+    let sum = |words: &dyn Fn(usize) -> u32, i: usize| { let mut acc = 0u32; let mut k = 0; while k < 4096 { acc = acc.wrapping_mul(31).wrapping_add(words(i * 4096 + k)); k += 17; } acc };
+    let cpu: Vec<u32> = f.data.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    let live: Vec<u32> = unsafe {
+        let len = d.size as usize;
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&d.fd);
+        let p = libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, fd, 0);
+        if p == libc::MAP_FAILED { return Err("mmap".into()); }
+        #[repr(C)] struct Sync { flags: u64 }
+        let (start, end) = (Sync { flags: 1 }, Sync { flags: 1 | 4 });
+        libc::ioctl(fd, 0x4008_6200 as libc::c_ulong, &start);
+        let v = std::slice::from_raw_parts(p as *const u32, len / 4).to_vec();
+        libc::ioctl(fd, 0x4008_6200 as libc::c_ulong, &end);
+        libc::munmap(p, len);
+        v
+    };
+    let (mut vs_capture, mut vs_live, mut capture_vs_live) = (0, 0, 0);
+    for i in 0..n {
+        let g = out.words()[i];
+        if g != sum(&|j| cpu[j], i) { vs_capture += 1; }
+        if g != sum(&|j| live[j], i) { vs_live += 1; }
+        if sum(&|j| cpu[j], i) != sum(&|j| live[j], i) { capture_vs_live += 1; }
+    }
+    println!("of {n} blocks: GPU differs from the capture-time CPU copy in {vs_capture}, from the live DMA-BUF read by the CPU in {vs_live}; the CPU copy and the live buffer differ in {capture_vs_live} (the screen moved on)");
+    let bad = vs_live;
+    if bad > 0 { return Err(format!("{bad} blocks differ")); }
+    Ok(())
+}
+
+/// Step 2 of the GPU path: the GPU's changed-tile flags must equal the CPU's, frame after frame.
+fn gpu_diff_test(args: &[String]) -> Result<(), String> {
+    use afterscreen_capture::mutter::{CursorMode, MonitorCapture, Target};
+    use afterscreen_capture::SnapshotSink;
+    use afterscreen_sender::gpu_path::GpuSink;
+    use afterscreen_tiles::{Frame, TileEncoder};
+    let connector = args.first().map(String::as_str).unwrap_or("eDP-1");
+    let secs: f64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(8.0);
+    let sink = GpuSink::new()?;
+    println!("Vulkan device: {}", sink.device_name());
+    let dyn_sink: Arc<dyn SnapshotSink> = sink.clone();
+    let cap = MonitorCapture::start_target_with(Target::parse(connector)?, 60, CursorMode::Hidden, Some(dyn_sink)).map_err(|e| e.to_string())?;
+    let started = std::time::Instant::now();
+    let mut prev: Option<usize> = None;
+    let (mut frames, mut mismatch_frames, mut mismatch_tiles, mut changed_total, mut gpu_ms) = (0u64, 0u64, 0u64, 0u64, 0.0f64);
+    let (mut sub_diff, mut sub_snap) = (0.0f64, 0.0f64);
+    while started.elapsed().as_secs_f64() < secs {
+        let f = match cap.next_frame(Duration::from_millis(500)) { Ok(f) => f, Err(_) => continue };
+        let Some(cur) = f.token.map(|t| t as usize) else { return Err("no snapshot token".into()) };
+        if let Some(p) = prev {
+            let t = std::time::Instant::now();
+            let gpu = sink.with(|t| t.diff(cur, p)).ok_or("no tiler")?.map_err(|e| e.to_string())?;
+            gpu_ms += t.elapsed().as_secs_f64() * 1000.0;
+            let (d, sn) = sink.with(|t| (t.last_diff_ms, t.last_snapshot_ms)).unwrap_or((0.0, 0.0));
+            sub_diff += d;
+            sub_snap += sn;
+            // The CPU reference: the previous snapshot as reference, then probe the current one.
+            let (w, h, stride) = (f.width, f.height, f.stride);
+            if std::env::var("AFTERSCREEN_GPU_SNAP").as_deref() == Ok("local") {
+                // GPU-only memory: the CPU cannot read it; this run only times the GPU diff.
+                frames += 1;
+                changed_total += gpu.iter().filter(|&&c| c).count() as u64;
+                sink.with(|t| t.release(p));
+                prev = Some(cur);
+                continue;
+            }
+            let (refpix, curpix) = sink.with(|t| (t.pixels(p).to_vec(), t.pixels(cur).to_vec())).ok_or("no tiler")?;
+            let mut enc = TileEncoder::new();
+            enc.begin_external(afterscreen_protocol::tile_frame::TileGeometry::new(w as i32, h as i32), vec![]);
+            enc.adopt(refpix, stride);
+            let cpu: Vec<bool> = enc.probe(&Frame::new(&curpix, w, h, stride)).to_vec();
+            frames += 1;
+            changed_total += gpu.iter().filter(|&&c| c).count() as u64;
+            let bad = gpu.iter().zip(&cpu).filter(|(a, b)| a != b).count() as u64;
+            if bad > 0 { mismatch_frames += 1; mismatch_tiles += bad; }
+            sink.with(|t| t.release(p));
+        }
+        prev = Some(cur);
+    }
+    println!("{frames} frame pairs compared on {connector}; {:.0} changed tiles per frame on average; GPU diff {:.2} ms per frame",
+        changed_total as f64 / frames.max(1) as f64, gpu_ms / frames.max(1) as f64);
+    println!("inside the GPU submit: diff {:.2} ms, snapshot copy {:.2} ms (the rest of the {:.2} ms above is waiting for the tiler lock)",
+        sub_diff / frames.max(1) as f64, sub_snap / frames.max(1) as f64, gpu_ms / frames.max(1) as f64);
+    println!("GPU and CPU flags differ in {mismatch_tiles} tiles over {mismatch_frames} frames");
+    if mismatch_tiles > 0 { return Err("the GPU diff disagrees with the CPU diff".into()); }
+    Ok(())
+}
+
+/// How fast is the GPU at copying and comparing 2560x1600 pictures, by memory type?
+fn gpu_bench() -> Result<(), String> {
+    use afterscreen_gpu::{tiler::DIFF_WGSL, Gpu};
+    let gpu = Gpu::new_intel().map_err(|e| e.to_string())?;
+    let (w, h) = (2880u32, 1620u32);
+    let size = (w * h * 4) as u64;
+    let (tx, ty) = (w.div_ceil(64), h.div_ceil(64));
+    let pipe = gpu.pipeline(DIFF_WGSL, 4).map_err(|e| e.to_string())?;
+    let mut params = gpu.create_buffer(16, true).map_err(|e| e.to_string())?;
+    params.words_mut().copy_from_slice(&[w, h, w, tx]);
+    let flags = gpu.create_buffer((tx * ty * 4) as u64, true).map_err(|e| e.to_string())?;
+    let freq = || std::fs::read_to_string("/sys/class/drm/card1/gt_act_freq_mhz").unwrap_or_default().trim().to_string();
+    println!("picture {w}x{h} ({:.1} MB); GPU clock before: {} MHz", size as f64 / 1e6, freq());
+    for (i, desc, _) in gpu.memory_types() {
+        if desc.contains("PROTECTED") { continue; }
+        let (a, b) = match (gpu.create_buffer_in(size, i), gpu.create_buffer_in(size, i)) { (Ok(a), Ok(b)) => (a, b), _ => continue };
+        let n = 40;
+        // copy a -> b
+        let t = std::time::Instant::now();
+        for _ in 0..n { let mut bt = gpu.batch().map_err(|e| e.to_string())?; bt.copy(&a, &b, size); bt.submit().map_err(|e| e.to_string())?; }
+        let copy_ms = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
+        // diff a vs b
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            let mut bt = gpu.batch().map_err(|e| e.to_string())?;
+            bt.dispatch(&pipe, &[&a, &b, &flags, &params], [tx, ty, 1]).map_err(|e| e.to_string())?;
+            bt.submit().map_err(|e| e.to_string())?;
+        }
+        let diff_ms = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
+        // many dispatches in one submit: the submit overhead without the per-call cost
+        let t = std::time::Instant::now();
+        let mut bt = gpu.batch().map_err(|e| e.to_string())?;
+        for _ in 0..8 { bt.dispatch(&pipe, &[&a, &b, &flags, &params], [tx, ty, 1]).map_err(|e| e.to_string())?; }
+        bt.submit().map_err(|e| e.to_string())?;
+        let diff8_ms = t.elapsed().as_secs_f64() * 1000.0 / 8.0;
+        println!("  type {i} {desc:75} copy {copy_ms:5.2} ms ({:4.1} GB/s)  diff {diff_ms:5.2} ms  (8 per submit: {diff8_ms:5.2} ms each)", size as f64 / copy_ms / 1e6);
+        gpu.free_buffer(a); gpu.free_buffer(b);
+    }
+    println!("GPU clock after: {} MHz", freq());
     Ok(())
 }

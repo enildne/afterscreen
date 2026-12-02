@@ -16,3 +16,6 @@ afterscreen-sender = { path = "../afterscreen-sender" }
 afterscreen-capture = { path = "../afterscreen-capture" }
 afterscreen-tiles = { path = "../afterscreen-tiles" }
 libc = "0.2"
+afterscreen-vaapi = { path = "../afterscreen-vaapi" }
+rayon = "1"
+afterscreen-gpu = { path = "../afterscreen-gpu" }

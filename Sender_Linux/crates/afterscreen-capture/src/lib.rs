@@ -24,6 +24,28 @@ pub enum PixelFormat {
     Bgra,
 }
 
+/// Takes a copy of each frame's DMA-BUF inside the capture callback, while the buffer is still held (the
+/// compositor rewrites it within tens of milliseconds), so the frame needs no CPU copy.
+pub trait SnapshotSink: Send + Sync {
+    /// Snapshot the buffer. Returns a token that names the snapshot, or `None` to drop this frame.
+    #[allow(clippy::too_many_arguments)]
+    fn snapshot(&self, fd: i32, id: u64, size: u64, stride: u32, offset: u32, width: u32, height: u32) -> Option<u64>;
+    /// A frame holding this token was replaced before anyone took it: free the snapshot.
+    fn discard(&self, token: u64);
+}
+
+/// The DMA-BUF a frame came from, for handing to the GPU without a copy. The fd is our own duplicate.
+#[derive(Debug)]
+pub struct DmaBuf {
+    pub fd: std::os::fd::OwnedFd,
+    /// The buffer's inode: the same buffer comes back with the same id.
+    pub id: u64,
+    pub stride: u32,
+    pub offset: u32,
+    pub size: u32,
+    pub modifier: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct CapturedFrame {
     pub width: usize,
@@ -34,6 +56,10 @@ pub struct CapturedFrame {
     pub data: Vec<u8>,
     /// Frames the producer made since the previous one handed out (dropped because nobody took them).
     pub skipped: u64,
+    /// Set when the picture also lives in a DMA-BUF (the CPU copy in `data` is still there).
+    pub dma: Option<std::sync::Arc<DmaBuf>>,
+    /// Set when a `SnapshotSink` took the picture (`data` is then empty).
+    pub token: Option<u64>,
 }
 
 /// Holds the newest frame. A slow consumer drops frames instead of queueing them.
@@ -41,15 +67,21 @@ pub struct CapturedFrame {
 pub struct Mailbox {
     slot: Mutex<(Option<CapturedFrame>, u64, bool)>, // frame, skipped, closed
     cv: Condvar,
+    sink: Option<Arc<dyn SnapshotSink>>,
 }
 
 impl Mailbox {
     pub fn new() -> Arc<Self> { Arc::new(Self::default()) }
 
+    pub fn with_sink(sink: Option<Arc<dyn SnapshotSink>>) -> Arc<Self> {
+        Arc::new(Self { slot: Default::default(), cv: Default::default(), sink })
+    }
+
     pub fn put(&self, f: CapturedFrame) {
         let mut s = self.slot.lock().unwrap();
-        if s.0.is_some() {
+        if let Some(old) = s.0.take() {
             s.1 += 1;
+            if let (Some(t), Some(sink)) = (old.token, &self.sink) { sink.discard(t); }
         }
         s.0 = Some(f);
         self.cv.notify_one();

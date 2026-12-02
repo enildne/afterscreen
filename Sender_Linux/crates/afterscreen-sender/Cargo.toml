@@ -16,3 +16,5 @@ afterscreen-capture = { path = "../afterscreen-capture" }
 afterscreen-tiles = { path = "../afterscreen-tiles" }
 libc = "0.2"
 png = "0.17"
+afterscreen-vaapi = { path = "../afterscreen-vaapi" }
+afterscreen-gpu = { path = "../afterscreen-gpu" }

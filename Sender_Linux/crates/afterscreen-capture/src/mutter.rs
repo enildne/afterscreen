@@ -1,7 +1,7 @@
 //! Capture a monitor through `org.gnome.Mutter.ScreenCast` (no portal dialog) and PipeWire.
 
 use crate::cursor::{self, CursorBitmap, CursorMailbox};
-use crate::{CaptureError, CapturedFrame, Mailbox, PixelFormat};
+use crate::{CaptureError, CapturedFrame, Mailbox, PixelFormat, SnapshotSink};
 use pipewire as pw;
 use pw::spa;
 use spa::pod::Pod;
@@ -65,6 +65,12 @@ impl MonitorCapture {
 
     /// Start capturing a monitor or a new virtual monitor. `fps` is what the stream asks for.
     pub fn start_target(target: Target, fps: u32, cursor: CursorMode) -> Result<Self, CaptureError> {
+        Self::start_target_with(target, fps, cursor, None)
+    }
+
+    /// As `start_target`; with a `sink`, DMA-BUF frames are snapshotted on the GPU in the callback and
+    /// carry a token instead of a CPU copy.
+    pub fn start_target_with(target: Target, fps: u32, cursor: CursorMode, sink: Option<Arc<dyn SnapshotSink>>) -> Result<Self, CaptureError> {
         let want_size = match &target { Target::Virtual { width, height } => Some((*width, *height)), _ => None };
         let (node_tx, node_rx) = mpsc::channel::<Result<u32, CaptureError>>();
         let (stop_dbus, stop_dbus_rx) = mpsc::channel::<()>();
@@ -105,7 +111,7 @@ impl MonitorCapture {
 
         let node_id = node_rx.recv().map_err(|_| CaptureError::DBus("session thread died".into()))??;
 
-        let mailbox = Mailbox::new();
+        let mailbox = Mailbox::with_sink(sink.clone());
         let cursor_box = CursorMailbox::new();
         let (stop_pw, stop_pw_rx) = pw::channel::channel::<()>();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), CaptureError>>();
@@ -113,7 +119,7 @@ impl MonitorCapture {
         let cb = cursor_box.clone();
         let want_cursor = cursor == CursorMode::Metadata;
         let pw_thread = thread::Builder::new().name("as-pipewire".into()).spawn(move || {
-            if let Err(e) = run_pipewire(node_id, mb.clone(), cb.clone(), want_cursor, want_size, fps, stop_pw_rx, &ready_tx) {
+            if let Err(e) = run_pipewire(node_id, mb.clone(), cb.clone(), want_cursor, want_size, fps, sink, stop_pw_rx, &ready_tx) {
                 let _ = ready_tx.send(Err(e));
             }
             mb.close();
@@ -151,6 +157,7 @@ fn run_pipewire(
     want_cursor: bool,
     want_size: Option<(u32, u32)>,
     fps: u32,
+    sink: Option<Arc<dyn SnapshotSink>>,
     stop: pw::channel::Receiver<()>,
     ready: &mpsc::Sender<Result<(), CaptureError>>,
 ) -> Result<(), CaptureError> {
@@ -251,7 +258,7 @@ fn run_pipewire(
                     if want_cursor {
                         read_cursor(sb, &cursor_box);
                     }
-                    read_frame(sb, st, &mailbox);
+                    read_frame(sb, st, &mailbox, &sink);
                 }
                 stream.queue_raw_buffer(pwb);
             }
@@ -275,7 +282,7 @@ fn run_pipewire(
 }
 
 /// Copy the video data out of the buffer, if it carries any (cursor-only updates do not).
-unsafe fn read_frame(sb: *mut spa::sys::spa_buffer, st: &Fmt, mailbox: &Mailbox) {
+unsafe fn read_frame(sb: *mut spa::sys::spa_buffer, st: &Fmt, mailbox: &Mailbox, sink: &Option<Arc<dyn SnapshotSink>>) {
     if std::env::var_os("AFTERSCREEN_DEBUG_FRAMES").is_some() && (*sb).n_datas > 0 {
         use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
         static N: AtomicU64 = AtomicU64::new(0);
@@ -300,16 +307,33 @@ unsafe fn read_frame(sb: *mut spa::sys::spa_buffer, st: &Fmt, mailbox: &Mailbox)
     let need = stride * (h - 1) + w * 4;
     let avail = (d.maxsize as usize).saturating_sub(chunk.offset as usize);
     if (chunk.size as usize) < need || avail < need { return; }
+    // With a sink, the GPU takes the picture here and now; there is no CPU copy.
+    if let (true, Some(sink)) = (is_dmabuf, sink) {
+        let dma = dup_dmabuf(d, chunk.offset, stride as u32, st.info.modifier());
+        let Some(dma) = dma else { return };
+        let t = std::time::Instant::now();
+        let token = sink.snapshot(d.fd as i32, dma.id, d.maxsize as u64, stride as u32, chunk.offset, w as u32, h as u32);
+        COPY_NANOS.fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        COPY_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let Some(token) = token else { return };
+        let format = match st.info.format() { spa::param::video::VideoFormat::BGRA => PixelFormat::Bgra, _ => PixelFormat::Bgrx };
+        mailbox.put(CapturedFrame { width: w, height: h, stride, format, data: Vec::new(), skipped: 0, dma: Some(dma), token: Some(token) });
+        return;
+    }
+    let t_copy = std::time::Instant::now();
     let data = if is_dmabuf {
         match read_dmabuf(d, chunk.offset as usize, need) { Some(v) => v, None => return }
     } else {
         std::slice::from_raw_parts((d.data as *const u8).add(chunk.offset as usize), need).to_vec()
     };
+    COPY_NANOS.fetch_add(t_copy.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+    COPY_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let format = match st.info.format() {
         spa::param::video::VideoFormat::BGRA => PixelFormat::Bgra,
         _ => PixelFormat::Bgrx,
     };
-    mailbox.put(CapturedFrame { width: w, height: h, stride, format, data, skipped: 0 });
+    let dma = if is_dmabuf { dup_dmabuf(d, chunk.offset, stride as u32, st.info.modifier()) } else { None };
+    mailbox.put(CapturedFrame { width: w, height: h, stride, format, data, skipped: 0, dma, token: None });
 }
 
 /// Read the cursor metadata (position, and the bitmap when the shape changed).
@@ -394,6 +418,21 @@ fn format_pod(want_size: Option<(u32, u32)>, fps: u32, dmabuf: bool) -> Result<V
     Ok(spa::pod::serialize::PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &spa::pod::Value::Object(obj))
         .map_err(|e| CaptureError::PipeWire(format!("{e:?}")))?.0.into_inner())
 }
+
+/// Our own handle on the frame's DMA-BUF, which stays valid after PipeWire takes the buffer back.
+unsafe fn dup_dmabuf(d: &spa::sys::spa_data, offset: u32, stride: u32, modifier: u64) -> Option<std::sync::Arc<crate::DmaBuf>> {
+    use std::os::fd::FromRawFd;
+    let fd = libc::dup(d.fd as i32);
+    if fd < 0 { return None; }
+    let fd = std::os::fd::OwnedFd::from_raw_fd(fd);
+    let mut st: libc::stat = std::mem::zeroed();
+    if libc::fstat(std::os::fd::AsRawFd::as_raw_fd(&fd), &mut st) != 0 { return None; }
+    Some(std::sync::Arc::new(crate::DmaBuf { fd, id: st.st_ino as u64, stride, offset, size: d.maxsize, modifier }))
+}
+
+/// Total time and count of frame copies out of the stream's buffers, for profiling.
+pub static COPY_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static COPY_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Copy `need` bytes out of a LINEAR DMA-BUF through a read mapping.
 unsafe fn read_dmabuf(d: &spa::sys::spa_data, offset: usize, need: usize) -> Option<Vec<u8>> {
