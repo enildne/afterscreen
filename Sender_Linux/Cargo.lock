@@ -29,6 +29,7 @@ dependencies = [
  "afterscreen-sender",
  "afterscreen-tiles",
  "afterscreen-transport",
+ "afterscreen-tray",
  "afterscreen-vaapi",
  "afterscreen-web",
  "libc",
@@ -122,6 +123,7 @@ dependencies = [
  "afterscreen-supervisor",
  "ksni",
  "libc",
+ "serde_json",
 ]
 
 [[package]]

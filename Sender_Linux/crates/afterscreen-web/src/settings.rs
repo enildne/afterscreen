@@ -17,6 +17,8 @@ pub struct Settings {
     pub path: String,
     pub gpu: bool,
     pub brightness: bool,
+    /// Send the sound to the receiver (this PC's output is muted meanwhile).
+    pub sound: bool,
     /// `korean`, `english` or `off`.
     pub language: String,
 }
@@ -24,7 +26,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self { display: "extend".into(), size: "2880x1620".into(), connector: "eDP-1".into(), fps: 60,
-               path: "auto".into(), gpu: true, brightness: false, language: "korean".into() }
+               path: "auto".into(), gpu: true, brightness: false, sound: false, language: "korean".into() }
     }
 }
 

@@ -8,3 +8,4 @@ pub mod stream;
 pub mod brightness;
 pub mod gpu_path;
 pub mod quality_notice;
+pub mod sound;

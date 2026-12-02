@@ -51,9 +51,8 @@ Still open:
   connection (`finishSwitch`), and the receiver accepts it only for the same picture size. So it comes with the
   `Handover*` messages and a second link (cable <-> Wi-Fi), after the Wi-Fi work; there is nothing to trigger or test
   with one cable. Windows has `RoutePlanner` and `FasterLinkPolicy` for the decisions. `KeyRequest` is handled.
-- Tray UI / settings app (a StatusNotifierItem, e.g. the `ksni` crate; GNOME needs the AppIndicator extension, which
-  Ubuntu ships). The systemd user service for auto start is done (`scripts/install-service.sh`, not enabled here).
-- **Sound last** (the user's decision): PipeWire system output capture, sent on the cursor channel only.
+- Tray icon: done (front end of the web server). Not done: autostart of the tray at login (needs a .desktop entry or service; the user said not to install anything yet). The systemd user service for auto start is done (`scripts/install-service.sh`, not enabled here).
+- Sound: done 2026-12-02 (verified on the iMac with a tone, YouTube and a music video; mute/restore, live toggle and crash recovery checked). Not done: the `Volume` message (the receiver keeps its own volume instead of following this PC's), headphone detection (Mac stops the tap when headphones are plugged), output device changes while streaming (capture follows the default sink only at start), audio statistics from the receiver (`audioBufferMs`, `audioUnderruns` arrive in ReceiverStats, not shown yet).
 
 ### E. Tools worth adding
 - Record and replay: done (`stream --record`, `replay`). It composites like the receiver and checks that a video

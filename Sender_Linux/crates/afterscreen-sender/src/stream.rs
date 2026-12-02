@@ -82,6 +82,10 @@ pub struct StreamOptions {
     /// A file holding `on` or `off`, read twice a second: lets a front end switch brightness follow
     /// while streaming. When it exists it wins over `brightness`.
     pub brightness_file: Option<std::path::PathBuf>,
+    /// Send the system sound to the receiver (and mute this PC's output meanwhile). Off by default.
+    pub sound: bool,
+    /// Like `brightness_file`: `on` / `off`, read twice a second, wins over `sound` when present.
+    pub sound_file: Option<std::path::PathBuf>,
     /// Write the picture messages that are sent (Config, VideoParams, VideoFrame, TileFrame) to this file,
     /// as wire frames, for `afterscreen replay`.
     pub record: Option<String>,
@@ -195,8 +199,12 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
 
     // Cursor: its own connection when the receiver offers one, so a busy picture never delays it.
     let cursor_stop = Arc::new(AtomicBool::new(false));
+    // Where sound goes: the cursor channel when there is one (never behind picture data), else the main link.
+    let audio_route: Arc<Mutex<Option<afterscreen_transport::SendHandle>>> = Arc::new(Mutex::new(None));
+    crate::sound::restore_leftover();
     let cursor_thread = {
         let (cursor_box, stop, main) = (cap.cursor.clone(), cursor_stop.clone(), conn.sender());
+        let audio_route = audio_route.clone();
         let peer = conn.peer_addr().ok();
         let token = welcome.channel_token;
         let verbose = opts.verbose;
@@ -228,6 +236,7 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
                     }
                 }
             }
+            *audio_route.lock().unwrap() = Some(match &chan { Some(c) => c.sender(), None => main.clone() });
             let send = |f: Frame| match &chan { Some(c) => c.send(&f), None => main.send(&f) };
             let mut n = 0u64;
             while !stop.load(Ordering::Relaxed) {
@@ -266,6 +275,34 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
                 for _ in 0..5 { if stop.load(Ordering::Relaxed) { return; } thread::sleep(Duration::from_millis(100)); }
             }
         }).expect("spawn brightness")
+    });
+
+    // Sound (opt-in, switchable while streaming): started and stopped as the setting changes.
+    let sound_thread = (opts.sound || opts.sound_file.is_some()).then(|| {
+        let (stop, route, initial, file) = (cursor_stop.clone(), audio_route.clone(), opts.sound, opts.sound_file.clone());
+        let can = welcome.audio_playback;
+        thread::Builder::new().name("as-sound".into()).spawn(move || {
+            let mut sound: Option<crate::sound::Sound> = None;
+            let mut said_no = false;
+            while !stop.load(Ordering::Relaxed) {
+                let on = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).map_or(initial, |t| t.trim() == "on");
+                if on && sound.is_none() {
+                    if !can { if !said_no { println!("sound: the receiver does not play sound"); said_no = true; } }
+                    else if let Some(r) = route.lock().unwrap().clone() {
+                        match crate::sound::Sound::start(r, true) {
+                            Ok(s) => { println!("sound: sending (this PC's output is muted meanwhile)"); sound = Some(s); }
+                            Err(e) => { if !said_no { println!("sound: cannot start ({e})"); said_no = true; } }
+                        }
+                    }
+                } else if !on && sound.is_some() {
+                    sound.take().unwrap().stop();
+                    said_no = false;
+                    println!("sound: stopped, this PC's output restored");
+                }
+                for _ in 0..5 { if stop.load(Ordering::Relaxed) { break; } thread::sleep(Duration::from_millis(100)); }
+            }
+            if let Some(s) = sound.take() { s.stop(); println!("sound: stopped, this PC's output restored"); }
+        }).expect("spawn sound")
     });
 
     // Reader: answer pings, remember receiver stats, notice the end.
@@ -532,6 +569,7 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
     cursor_stop.store(true, Ordering::Relaxed);
     let _ = cursor_thread.join();
     if let Some(t) = brightness_thread { let _ = t.join(); }
+    if let Some(t) = sound_thread { let _ = t.join(); }
     conn.send(&Frame::new(MessageType::Bye, encode_json(&Bye { reason: "stream ended".into(), ..Default::default() })));
     conn.close_after_flush("stream ended");
     let _ = captured;

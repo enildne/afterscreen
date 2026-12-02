@@ -1,0 +1,251 @@
+//! The tray icon of the Afterscreen sender (`afterscreen tray`, one executable with everything else). It is a front end of the web page's server (`afterscreen ui`):
+//! it starts that server if none is running, shows its state, starts and stops streaming through its API
+//! and opens the page. Streaming itself is untouched.
+
+use ksni::blocking::{Handle, TrayMethods};
+use ksni::menu::*;
+use serde_json::Value;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+static SIGNALLED: AtomicBool = AtomicBool::new(false);
+extern "C" fn on_signal(_: libc::c_int) { SIGNALLED.store(true, Ordering::Relaxed); }
+
+const PORT: u16 = 40589;
+
+/// One HTTP/1.1 request to the local server; the body of a 200 answer.
+fn http(method: &str, path: &str, token: &str, body: &str, port: u16) -> Option<String> {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(500)).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
+    s.set_write_timeout(Some(Duration::from_secs(3))).ok()?;
+    let req = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Token: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    s.write_all(req.as_bytes()).ok()?;
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw).ok()?;
+    let text = String::from_utf8_lossy(&raw);
+    let (head, body) = text.split_once("\r\n\r\n")?;
+    head.starts_with("HTTP/1.1 200").then(|| body.to_string())
+}
+
+fn icon_for(kind: &str) -> &'static str {
+    match kind {
+        "looking" | "connecting" | "reconnecting" => "network-wireless-acquiring",
+        "streaming" => "network-transmit-receive",
+        "failed" => "dialog-warning",
+        _ => "video-display",
+    }
+}
+
+fn config_dir() -> std::path::PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME").map(Into::into)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
+        .unwrap_or_default().join("afterscreen-sender")
+}
+
+fn read_token() -> Option<String> {
+    std::fs::read_to_string(config_dir().join("ui-token")).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+}
+
+#[derive(Default, Clone, PartialEq, Debug)]
+struct View {
+    kind: String,
+    label: String,
+    running: bool,
+    /// (key, name) of the receivers found.
+    receivers: Vec<(String, String)>,
+}
+
+fn parse_view(json: &str) -> Option<View> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    Some(View {
+        kind: v["kind"].as_str()?.to_string(),
+        label: v["label"].as_str()?.to_string(),
+        running: v["running"].as_bool()?,
+        receivers: v["receivers"].as_array()?.iter()
+            .filter_map(|r| Some((r["key"].as_str()?.to_string(), r["name"].as_str()?.to_string()))).collect(),
+    })
+}
+
+struct Tray {
+    view: Option<View>,
+    token: String,
+    port: u16,
+}
+
+impl Tray {
+    fn page_url(&self) -> String { format!("http://127.0.0.1:{}/?t={}", self.port, self.token) }
+
+    fn open_page(&self) {
+        let _ = Command::new("xdg-open").arg(self.page_url()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    }
+
+    fn connect(&self, key: &str) {
+        let body = serde_json::json!({ "key": key }).to_string();
+        let (token, port) = (self.token.clone(), self.port);
+        std::thread::spawn(move || { http("POST", "/api/connect", &token, &body, port); });
+    }
+
+    fn disconnect(&self) {
+        let (token, port) = (self.token.clone(), self.port);
+        std::thread::spawn(move || { http("POST", "/api/disconnect", &token, "{}", port); });
+    }
+}
+
+impl ksni::Tray for Tray {
+    fn id(&self) -> String { "afterscreen-sender".into() }
+    fn title(&self) -> String { "Afterscreen".into() }
+    fn icon_name(&self) -> String { icon_for(self.view.as_ref().map_or("failed", |v| v.kind.as_str())).into() }
+    fn tool_tip(&self) -> ksni::ToolTip {
+        let d = self.view.as_ref().map_or("The sender service does not answer".to_string(), |v| v.label.clone());
+        ksni::ToolTip { title: "Afterscreen".into(), description: d, icon_name: String::new(), icon_pixmap: Vec::new() }
+    }
+
+    fn menu(&self) -> Vec<MenuItem<Self>> {
+        let mut items: Vec<MenuItem<Self>> = Vec::new();
+        let label = self.view.as_ref().map_or("The sender service does not answer".to_string(), |v| v.label.clone());
+        items.push(StandardItem { label, enabled: false, ..Default::default() }.into());
+        items.push(MenuItem::Separator);
+        items.push(StandardItem { label: "Open the web page".into(), activate: Box::new(|t: &mut Self| t.open_page()), ..Default::default() }.into());
+        if let Some(v) = &self.view {
+            if v.running {
+                items.push(StandardItem { label: "Stop streaming".into(), activate: Box::new(|t: &mut Self| t.disconnect()), ..Default::default() }.into());
+            } else if v.receivers.len() == 1 {
+                let (key, name) = v.receivers[0].clone();
+                items.push(StandardItem { label: format!("Start streaming to {name}"), activate: Box::new(move |t: &mut Self| t.connect(&key)), ..Default::default() }.into());
+            } else if v.receivers.len() > 1 {
+                items.push(SubMenu {
+                    label: "Start streaming to".into(),
+                    submenu: v.receivers.iter().map(|(key, name)| {
+                        let key = key.clone();
+                        StandardItem { label: name.clone(), activate: Box::new(move |t: &mut Self| t.connect(&key)), ..Default::default() }.into()
+                    }).collect(),
+                    ..Default::default()
+                }.into());
+            } else {
+                items.push(StandardItem { label: "No receiver found yet".into(), enabled: false, ..Default::default() }.into());
+            }
+        }
+        items.push(MenuItem::Separator);
+        items.push(StandardItem { label: "Quit".into(), activate: Box::new(|_: &mut Self| SIGNALLED.store(true, Ordering::Relaxed)), ..Default::default() }.into());
+        items
+    }
+}
+
+/// This same executable: the web server is `afterscreen ui`.
+fn sender_binary() -> std::path::PathBuf {
+    std::env::current_exe().unwrap_or_else(|_| "afterscreen".into())
+}
+
+/// Only one tray at a time: a second `afterscreen tray` just opens the page of the first.
+fn single_instance() -> Option<std::fs::File> {
+    let dir = std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))?;
+    std::fs::create_dir_all(&dir).ok()?;
+    let f = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(dir.join("afterscreen-tray.lock")).ok()?;
+    use std::os::fd::AsRawFd;
+    // The lock goes with the process, so a crash never leaves a stale one.
+    (unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(f)
+}
+
+/// Use the server that is already running, else start one that ends with us.
+fn ensure_server() -> Result<(Option<std::process::Child>, u16), String> {
+    let up = |port: u16| TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(300)).is_ok();
+    if up(PORT) { return Ok((None, PORT)); }
+    let mut cmd = Command::new(sender_binary());
+    cmd.arg("ui").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    // If this tray dies without cleaning up, the server gets SIGTERM, ends the stream politely and exits.
+    unsafe { cmd.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) }); }
+    let child = cmd.spawn().map_err(|e| format!("cannot start the sender service ({e})"))?;
+    for _ in 0..50 {
+        if up(PORT) { return Ok((Some(child), PORT)); }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err("the sender service did not come up".into())
+}
+
+/// Show the tray icon until Quit or a signal. `open_now` also opens the web page at the start.
+pub fn run(open_now: bool) -> Result<(), String> {
+    let Some(_lock) = single_instance() else {
+        // Already running: show its page instead.
+        let token = read_token().unwrap_or_default();
+        let _ = Command::new("xdg-open").arg(format!("http://127.0.0.1:{PORT}/?t={token}"))
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+        return Ok(());
+    };
+    unsafe {
+        libc::signal(libc::SIGINT, on_signal as *const () as usize);
+        libc::signal(libc::SIGTERM, on_signal as *const () as usize);
+    }
+    let (mut server, port) = ensure_server()?;
+    let token = (0..30).find_map(|_| read_token().or_else(|| { std::thread::sleep(Duration::from_millis(100)); None })).unwrap_or_default();
+    let tray = Tray { view: None, token: token.clone(), port };
+    let handle: Handle<Tray> = match tray.spawn() {
+        Ok(h) => h,
+        Err(e) => {
+            if let Some(c) = server.as_mut() { unsafe { libc::kill(c.id() as i32, libc::SIGTERM); } let _ = c.wait(); }
+            return Err(format!("cannot show the tray icon: {e}\nGNOME needs the AppIndicator extension (Ubuntu: ubuntu-appindicators)."));
+        }
+    };
+    if open_now { handle.update(|t| t.open_page()); }
+
+    while !SIGNALLED.load(Ordering::Relaxed) {
+        let view = http("GET", "/api/state", &token, "", port).and_then(|b| parse_view(&b));
+        handle.update(move |t| if t.view != view { t.view = view; });
+        for _ in 0..8 { if SIGNALLED.load(Ordering::Relaxed) { break; } std::thread::sleep(Duration::from_millis(200)); }
+    }
+    // Quit: a server we started goes with us (and says goodbye to the receiver first); one that was
+    // already running stays, and so does its stream.
+    if let Some(c) = server.as_mut() {
+        unsafe { libc::kill(c.id() as i32, libc::SIGTERM); }
+        let _ = c.wait();
+    }
+    handle.shutdown().wait();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn http_gets_the_body_of_a_200_and_nothing_otherwise() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let t = std::thread::spawn(move || {
+            for status in ["200 OK", "403 Forbidden"] {
+                let (mut s, _) = l.accept().unwrap();
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                assert!(req.starts_with("GET /api/state HTTP/1.1\r\n") && req.contains("X-Token: tok\r\n") && req.contains(&format!("Host: 127.0.0.1:{port}")), "{req}");
+                write!(s, "HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").unwrap();
+            }
+        });
+        assert_eq!(http("GET", "/api/state", "tok", "", port).as_deref(), Some("{}"));
+        assert_eq!(http("GET", "/api/state", "tok", "", port), None);
+        t.join().unwrap();
+        assert_eq!(http("GET", "/", "t", "", port), None, "nothing is listening any more");
+    }
+
+    #[test]
+    fn the_view_is_read_from_the_state_json() {
+        let v = parse_view(r#"{"kind":"idle","label":"Not streaming","running":false,"receivers":[{"key":"A","name":"iMac"},{"key":"B","name":"Mac mini"}],"log":[]}"#).unwrap();
+        assert_eq!(v.kind, "idle");
+        assert_eq!(v.receivers, vec![("A".into(), "iMac".into()), ("B".into(), "Mac mini".into())]);
+        assert!(parse_view("nope").is_none());
+    }
+
+    #[test]
+    fn icons_follow_the_kind() {
+        assert_eq!(icon_for("streaming"), "network-transmit-receive");
+        assert_eq!(icon_for("reconnecting"), "network-wireless-acquiring");
+        assert_eq!(icon_for("failed"), "dialog-warning");
+        assert_eq!(icon_for("idle"), "video-display");
+    }
+}

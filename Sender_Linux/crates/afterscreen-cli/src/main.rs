@@ -26,7 +26,7 @@ const USAGE: &str = "usage:
   afterscreen discover [seconds]
   afterscreen pair <host> <port> [--code 123456] [--peer <receiver-id>]
   afterscreen probe <host> <port> [--peer <receiver-id>]
-  afterscreen stream <host> <port> [--peer <id>] [--connector eDP-1|virtual:2880x1620] [--fps 60] [--path auto|tile|hybrid] [--gpu on|off] [--record file] [--brightness on] [--brightness-file f] [--language korean|english|off] [--seconds N]   (Enter stops)
+  afterscreen stream <host> <port> [--peer <id>] [--connector eDP-1|virtual:2880x1620] [--fps 60] [--path auto|tile|hybrid] [--gpu on|off] [--record file] [--brightness on] [--brightness-file f] [--sound on] [--sound-file f] [--language korean|english|off] [--seconds N]   (Enter stops)
   afterscreen pairs
   afterscreen replay <recording> [--png-every N] [--out dir]   (composite a --record file like the receiver; checks the protocol rules)
   afterscreen run [--name receiver] [--connector eDP-1|virtual:2880x1620] [--fps 60] [--path auto|tile|hybrid] [--gpu on|off]
@@ -55,6 +55,7 @@ fn main() {
         Some("pairs") => pairs(),
         Some("run") => auto(&args[1..]),
         Some("ui") => ui(&args[1..]),
+        Some("tray") => afterscreen_tray::run(args.iter().any(|a| a == "--open")),
         Some("replay") => replay(&args[1..]),
         Some("gpu-test") => gpu_test(&args[1..]),
         Some("gpu-bench") => gpu_bench(),
@@ -186,6 +187,8 @@ fn session_once(host: IpAddr, port: u16, peer: Option<String>, args: &[String], 
             language,
             brightness: matches!(flag(args, "--brightness").as_deref(), Some("on")),
             brightness_file: flag(args, "--brightness-file").map(Into::into),
+            sound: matches!(flag(args, "--sound").as_deref(), Some("on")),
+            sound_file: flag(args, "--sound-file").map(Into::into),
             record: flag(args, "--record"),
             gpu,
             connector: flag(args, "--connector").unwrap_or_else(|| "eDP-1".into()),
