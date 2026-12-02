@@ -1,0 +1,9 @@
+[package]
+name = "afterscreen-transport"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+afterscreen-protocol = { path = "../afterscreen-protocol" }
+libc = "0.2"

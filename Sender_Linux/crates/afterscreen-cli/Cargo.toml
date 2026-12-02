@@ -1,0 +1,25 @@
+[package]
+name = "afterscreen-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "afterscreen"
+path = "src/main.rs"
+
+[dependencies]
+afterscreen-protocol = { path = "../afterscreen-protocol" }
+afterscreen-transport = { path = "../afterscreen-transport" }
+afterscreen-discovery = { path = "../afterscreen-discovery" }
+afterscreen-sender = { path = "../afterscreen-sender" }
+afterscreen-capture = { path = "../afterscreen-capture" }
+afterscreen-tiles = { path = "../afterscreen-tiles" }
+libc = "0.2"
+afterscreen-vaapi = { path = "../afterscreen-vaapi" }
+rayon = "1"
+afterscreen-gpu = { path = "../afterscreen-gpu" }
+png = "0.17"
+afterscreen-web = { path = "../afterscreen-web" }
+tiny_http = "0.12"
+afterscreen-tray = { path = "../afterscreen-tray" }

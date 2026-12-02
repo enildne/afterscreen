@@ -1,0 +1,20 @@
+[package]
+name = "afterscreen-sender"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+afterscreen-protocol = { path = "../afterscreen-protocol" }
+afterscreen-transport = { path = "../afterscreen-transport" }
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+rand.workspace = true
+thiserror.workspace = true
+afterscreen-capture = { path = "../afterscreen-capture" }
+afterscreen-tiles = { path = "../afterscreen-tiles" }
+libc = "0.2"
+png = "0.17"
+afterscreen-vaapi = { path = "../afterscreen-vaapi" }
+afterscreen-gpu = { path = "../afterscreen-gpu" }

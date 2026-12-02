@@ -1,0 +1,10 @@
+[package]
+name = "afterscreen-tiles"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+afterscreen-protocol = { path = "../afterscreen-protocol" }
+rayon = "1"
+lz4_flex = { version = "0.11", default-features = false }
