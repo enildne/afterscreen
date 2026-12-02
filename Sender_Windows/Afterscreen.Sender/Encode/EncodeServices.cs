@@ -49,6 +49,11 @@ public sealed class EncodePipeline : IDisposable
 public static class EncodeServices
 {
     public const int NvidiaVendorId = 0x10DE;
+    public const int IntelVendorId = 0x8086;
+
+    /// <summary>Quality-based rate control (Intel QSV) is only allowed on wired links; Wi-Fi etc. keep CBR.</summary>
+    public static void NoteLink(LinkKind link) =>
+        CodecApi.QualityModeLink = link is LinkKind.thunderbolt or LinkKind.usb or LinkKind.ethernet or LinkKind.loopback;
 
     /// <summary>
     /// True when the capture monitor's adapter is NVIDIA. There the hybrid (video + tiles) path is the default even on a
@@ -65,6 +70,7 @@ public static class EncodeServices
         PixelSize? streamOverride = null, bool test = false, string streamResolution = "auto")
     {
         options ??= new EncodeOptions();
+        NoteLink(link);
         // Match the capture monitor's adapter (VDD on NVIDIA must not keep Intel-first Prefer).
         var adapter = options.Adapter ?? GpuAdapters.PreferForCapture();
         var d3d = D3dEncodeDevice.TryCreate(adapter);
@@ -110,7 +116,11 @@ public static class EncodeServices
         var wired = link is LinkKind.thunderbolt or LinkKind.usb or LinkKind.ethernet or LinkKind.loopback;
         // NVIDIA: hybrid is the default even on a fast wired link (lower link use, near-lossless motion) - tiles only
         // there with AFTERSCREEN_HYBRID=0.
-        var tileOnly = wired && !onNvidia && (capacityGbps ?? 0) >= PathPolicy.TileCapacityGbps(stream, fps)
+        // Intel QSV: hybrid with quality-based rate control is the default on a wired link too. Same YouTube window on the
+        // 2880x1620 extend display over Ethernet: tiles only 281-363 Mbit/s (CPU 5%), video + CBR 214, video + quality 47
+        // (CPU 1.7%). AFTERSCREEN_HYBRID=0 still forces tiles only.
+        var onIntel = adapter?.VendorId == IntelVendorId;
+        var tileOnly = wired && !onNvidia && !onIntel && (capacityGbps ?? 0) >= PathPolicy.TileCapacityGbps(stream, fps)
             && !string.Equals(hybridEnv, "1", StringComparison.Ordinal);
         if (tileOnly)
             Console.WriteLine($"[path] tiles only: {link} link {capacityGbps:0.00} Gbps >= {PathPolicy.TileCapacityGbps(stream, fps):0.00} Gbps needed (no video layer)");
