@@ -26,8 +26,11 @@ const USAGE: &str = "usage:
   afterscreen discover [seconds]
   afterscreen pair <host> <port> [--code 123456] [--peer <receiver-id>]
   afterscreen probe <host> <port> [--peer <receiver-id>]
-  afterscreen stream <host> <port> [--peer <id>] [--connector eDP-1|virtual:2880x1620] [--fps 60] [--path auto|tile|hybrid] [--gpu on|off] [--seconds N]   (Enter stops)
+  afterscreen stream <host> <port> [--peer <id>] [--connector eDP-1|virtual:2880x1620] [--fps 60] [--path auto|tile|hybrid] [--gpu on|off] [--record file] [--brightness on] [--language korean|english|off] [--seconds N]   (Enter stops)
   afterscreen pairs
+  afterscreen replay <recording> [--png-every N] [--out dir]   (composite a --record file like the receiver; checks the protocol rules)
+  afterscreen run [--name receiver] [--connector eDP-1|virtual:2880x1620] [--fps 60] [--path auto|tile|hybrid] [--gpu on|off]
+      finds a receiver, connects, streams, and reconnects when the link drops (Enter or Ctrl-C ends it)
   afterscreen vq-encode [--qp N | --mbps N] [--frames N] [--step PX]   (video quality test on a real screen frame)
   afterscreen vq-compare [W H]   (after ffmpeg decoded out/vq.h265 to out/vq.p010)
   afterscreen gpu-diff-test [connector] [seconds]   (GPU change detection against the CPU one, on live frames)
@@ -50,6 +53,8 @@ fn main() {
         Some("probe") => connect(&args[1..], Mode::Probe),
         Some("stream") => connect(&args[1..], Mode::Stream),
         Some("pairs") => pairs(),
+        Some("run") => auto(&args[1..]),
+        Some("replay") => replay(&args[1..]),
         Some("gpu-test") => gpu_test(&args[1..]),
         Some("gpu-bench") => gpu_bench(),
         Some("gpu-diff-test") => gpu_diff_test(&args[1..]),
@@ -99,11 +104,36 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 #[derive(PartialEq, Clone, Copy)]
 enum Mode { Pair, Probe, Stream }
 
+/// Stop flag set by Enter, SIGINT or SIGTERM (one set of watchers for the whole run).
+fn make_stop() -> Arc<AtomicBool> {
+    let stop = Arc::new(AtomicBool::new(false));
+    install_signal_handlers();
+    let s3 = stop.clone();
+    std::thread::spawn(move || loop {
+        if SIGNALLED.load(Ordering::Relaxed) { s3.store(true, Ordering::Relaxed); break; }
+        std::thread::sleep(Duration::from_millis(100));
+    });
+    let s2 = stop.clone();
+    std::thread::spawn(move || {
+        // Only a real line stops it; a closed stdin (run from a script) does not.
+        let mut l = String::new();
+        if matches!(std::io::stdin().lock().read_line(&mut l), Ok(n) if n > 0) {
+            s2.store(true, Ordering::Relaxed);
+        }
+    });
+    stop
+}
+
 fn connect(args: &[String], mode: Mode) -> Result<(), String> {
     let host: IpAddr = args.first().ok_or(USAGE)?.parse().map_err(|e| format!("host: {e}"))?;
     let port: u16 = args.get(1).ok_or(USAGE)?.parse().map_err(|e| format!("port: {e}"))?;
+    let stop = if mode == Mode::Stream { make_stop() } else { Arc::new(AtomicBool::new(false)) };
+    session_once(host, port, flag(args, "--peer"), args, mode, stop).map(|_| ())
+}
+
+/// One session: connect, authenticate, measure the link, stream. Returns why the stream ended.
+fn session_once(host: IpAddr, port: u16, peer: Option<String>, args: &[String], mode: Mode, stop: Arc<AtomicBool>) -> Result<String, String> {
     let mut code = flag(args, "--code");
-    let peer = flag(args, "--peer");
     let store = PairingStore::open(PairingStore::default_dir()).map_err(|e| e.to_string())?;
     let sender_id = store.sender_id().map_err(|e| e.to_string())?;
     let mut opts = ConnectOptions::new(SocketAddr::new(host, port));
@@ -144,8 +174,15 @@ fn connect(args: &[String], mode: Mode) -> Result<(), String> {
             Some(o) => return Err(format!("--path auto|tile|hybrid, not {o}")),
         };
         let gpu = !matches!(flag(args, "--gpu").as_deref(), Some("off"));
+        let language = match flag(args, "--language") {
+            Some(v) => stream::language_value(&v)?,
+            None => Some("korean"),
+        };
         let opts = StreamOptions {
             path,
+            language,
+            brightness: matches!(flag(args, "--brightness").as_deref(), Some("on")),
+            record: flag(args, "--record"),
             gpu,
             connector: flag(args, "--connector").unwrap_or_else(|| "eDP-1".into()),
             fps: flag(args, "--fps").and_then(|s| s.parse().ok()).unwrap_or(60.0),
@@ -153,29 +190,13 @@ fn connect(args: &[String], mode: Mode) -> Result<(), String> {
             capacity_gbps: gbps,
             verbose: true,
         };
-        let stop = Arc::new(AtomicBool::new(false));
-        install_signal_handlers();
-        let s3 = stop.clone();
-        std::thread::spawn(move || loop {
-            if SIGNALLED.load(Ordering::Relaxed) { s3.store(true, Ordering::Relaxed); break; }
-            std::thread::sleep(Duration::from_millis(100));
-        });
-        let s2 = stop.clone();
-        std::thread::spawn(move || {
-            // Enter stops the stream.
-            // Only a real line stops it; a closed stdin (run from a script) does not.
-            let mut l = String::new();
-            if matches!(std::io::stdin().lock().read_line(&mut l), Ok(n) if n > 0) {
-                s2.store(true, Ordering::Relaxed);
-            }
-        });
         let sum = stream::stream(a, &opts, stop).map_err(|e| e.to_string())?;
         println!("stream ended ({}): {} frames sent, {} gated, {:.1} MB", sum.ended_by, sum.frames_sent, sum.frames_gated, sum.bytes_sent as f64 / 1e6);
-        return Ok(());
+        return Ok(sum.ended_by);
     }
     a.conn.send(&Frame::new(MessageType::Bye, encode_json(&Bye { reason: "cli done".into(), ..Default::default() })));
     a.conn.close_after_flush("done");
-    Ok(())
+    Ok(String::new())
 }
 
 fn capture(args: &[String]) -> Result<(), String> {
@@ -660,4 +681,205 @@ fn gpu_bench() -> Result<(), String> {
     }
     println!("GPU clock after: {} MHz", freq());
     Ok(())
+}
+
+/// Find a receiver, stream to it, and keep doing so until told to stop. A receiver that ends the session
+/// itself (the person pressed disconnect there) is not reconnected to.
+fn auto(args: &[String]) -> Result<(), String> {
+    use afterscreen_sender::link::on_local_subnet;
+    let name = flag(args, "--name").map(|n| n.to_lowercase());
+    let stop = make_stop();
+    let mut last_id: Option<String> = None;
+    let mut said_waiting = false;
+    let pause = |secs: u64, stop: &AtomicBool| {
+        for _ in 0..secs * 10 {
+            if stop.load(Ordering::Relaxed) { return; }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    while !stop.load(Ordering::Relaxed) {
+        let mut found: Vec<_> = disc::browse(Duration::from_secs(3))?.into_iter()
+            .filter(|r| name.as_ref().map_or(true, |n| r.name.to_lowercase().contains(n))).collect();
+        if found.is_empty() {
+            if !said_waiting { println!("looking for a receiver{}...", name.as_ref().map(|n| format!(" named \"{n}\"")).unwrap_or_default()); said_waiting = true; }
+            continue;
+        }
+        said_waiting = false;
+        // The one used last time, else the first; say so when there was a choice.
+        let pick = found.iter().position(|r| r.id.is_some() && r.id == last_id).unwrap_or(0);
+        if found.len() > 1 && last_id.is_none() {
+            println!("{} receivers found:", found.len());
+            for r in &found { println!("  {} ({})", r.name, r.host); }
+            println!("using {} (choose another with --name)", found[pick].name);
+        }
+        let r = found.swap_remove(pick);
+        let cands = r.candidates(on_local_subnet);
+        let Some(&addr) = cands.first() else {
+            println!("{} has no address we can reach yet; waiting", r.name);
+            pause(2, &stop);
+            continue;
+        };
+        last_id = r.id.clone();
+        println!("connecting to {} at {addr}:{}", r.name, r.port);
+        let end = session_once(addr, r.port, r.id.clone(), args, Mode::Stream, stop.clone());
+        if stop.load(Ordering::Relaxed) { break; }
+        match end {
+            Ok(why) if why == "stopped" || why == "duration elapsed" => break,
+            // The receiver (or its user) ended it, or another sender took over: respect that.
+            Ok(why) if why.starts_with("receiver:") && !why.contains("다시 연결") => {
+                println!("the receiver ended the session ({why}); not reconnecting");
+                break;
+            }
+            Ok(why) => { println!("session ended ({why}); reconnecting"); pause(if why.contains("다시 연결") { 6 } else { 3 }, &stop); }
+            Err(e) if e.contains("protocol") || e.contains("pairing cancelled") || e.contains("too many wrong codes") => return Err(e),
+            Err(e) => {
+                println!("{e}");
+                // A receiver still tidying up a previous session answers "busy" for a few seconds.
+                pause(if e.contains("busy") || e.contains("다시 연결") { 6 } else { 3 }, &stop);
+            }
+        }
+    }
+    println!("stopped");
+    Ok(())
+}
+
+/// 10-bit video-range BT.709 P010 to RGB, as the receiver reads every video stream.
+fn p010_to_rgb(buf: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let rd = |i: usize| u16::from_le_bytes([buf[i * 2], buf[i * 2 + 1]]) >> 6;
+    let mut out = Vec::with_capacity(w * h * 3);
+    for y in 0..h {
+        for x in 0..w {
+            let yy = (rd(y * w + x) as f64 - 64.0) / 876.0;
+            let uv = w * h + ((y / 2) * (w / 2) + x / 2) * 2;
+            let (u, v) = ((rd(uv) as f64 - 512.0) / 896.0, (rd(uv + 1) as f64 - 512.0) / 896.0);
+            for c in [yy + 1.5748 * v, yy - 0.1873 * u - 0.4681 * v, yy + 1.8556 * u] {
+                out.push((c.clamp(0.0, 1.0) * 255.0).round() as u8);
+            }
+        }
+    }
+    out
+}
+
+fn write_png(path: &std::path::Path, w: usize, h: usize, rgb: &[u8]) -> Result<(), String> {
+    let f = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(f), w as u32, h as u32);
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut wr = enc.write_header().map_err(|e| e.to_string())?;
+    wr.write_image_data(rgb).map_err(|e| e.to_string())
+}
+
+/// Replay a recording made with `stream --record`: what the receiver would have shown, and whether the
+/// messages followed the rules it relies on.
+fn replay(args: &[String]) -> Result<(), String> {
+    use afterscreen_protocol::framing::FrameReader;
+    use afterscreen_protocol::messages::{decode_json, StreamConfig};
+    use afterscreen_tiles::replay::Canvas;
+    use std::io::Read;
+    let path = args.first().ok_or(USAGE)?;
+    let png_every: usize = flag(args, "--png-every").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let out_dir = std::path::PathBuf::from(flag(args, "--out").unwrap_or_else(|| "out/replay".into()));
+    std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut reader = FrameReader::new(&bytes[..]);
+    let mut frames = Vec::new();
+    while let Some(f) = reader.next().map_err(|e| format!("the recording is damaged: {e}"))? { frames.push(f); }
+    let config: StreamConfig = frames.iter().find(|f| f.kind == MessageType::Config)
+        .and_then(|f| decode_json(&f.payload).ok()).ok_or("the recording has no Config message")?;
+    let (w, h) = (config.stream_pixels.width as usize, config.stream_pixels.height as usize);
+    println!("{} messages; {:?} {w}x{h} @ {} fps{}", frames.len(), config.path, config.frame_rate,
+        config.video.as_ref().map(|v| format!(", video {:?} {} Mbit/s", v.codec, v.bitrate / 1_000_000)).unwrap_or_default());
+
+    // The video stream as Annex-B for ffmpeg: parameter sets whenever they are sent, frames from length-prefixed.
+    let mut annexb = Vec::new();
+    let mut n_video = 0;
+    for f in &frames {
+        match f.kind {
+            MessageType::VideoParams => {
+                let mut i = 2;
+                for _ in 0..f.payload.get(1).copied().unwrap_or(0) {
+                    let len = u32::from_le_bytes(f.payload[i..i + 4].try_into().map_err(|_| "short VideoParams")?) as usize;
+                    annexb.extend_from_slice(&[0, 0, 0, 1]);
+                    annexb.extend_from_slice(&f.payload[i + 4..i + 4 + len]);
+                    i += 4 + len;
+                }
+            }
+            MessageType::VideoFrame => {
+                n_video += 1;
+                let mut i = 1;
+                while i + 4 <= f.payload.len() {
+                    let len = u32::from_be_bytes(f.payload[i..i + 4].try_into().unwrap()) as usize;
+                    annexb.extend_from_slice(&[0, 0, 0, 1]);
+                    annexb.extend_from_slice(&f.payload[i + 4..(i + 4 + len).min(f.payload.len())]);
+                    i += 4 + len;
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut ffmpeg = None;
+    if n_video > 0 {
+        let hevc = out_dir.join("video.h265");
+        std::fs::write(&hevc, &annexb).map_err(|e| e.to_string())?;
+        ffmpeg = Some(std::process::Command::new("ffmpeg").args(["-loglevel", "error", "-f", "hevc", "-i"]).arg(&hevc)
+            .args(["-f", "rawvideo", "-pix_fmt", "p010le", "-"]).stdout(std::process::Stdio::piped()).spawn()
+            .map_err(|e| format!("ffmpeg is needed to decode the video layer: {e}"))?);
+    }
+
+    let mut canvas = Canvas::new(w as i32, h as i32);
+    let (mut params_seen, mut video_rgb) = (false, None::<Vec<u8>>);
+    let (mut tile_frames, mut video_frames, mut bc_tiles, mut data_bytes) = (0usize, 0usize, 0usize, 0usize);
+    let (mut share_sum, mut share_max, mut pngs) = (0.0f64, 0.0f64, 0usize);
+    let mut problems: Vec<String> = Vec::new();
+    let note = |msg: String, problems: &mut Vec<String>| problems.push(msg);
+    let last_tile = frames.iter().rposition(|f| f.kind == MessageType::TileFrame);
+    for (i, f) in frames.iter().enumerate() {
+        match f.kind {
+            MessageType::VideoParams => params_seen = true,
+            MessageType::VideoFrame => {
+                video_frames += 1;
+                if !params_seen { note(format!("message {i}: VideoFrame before any VideoParams"), &mut problems); }
+                if video_frames == 1 && f.payload.first() != Some(&1) { note(format!("message {i}: the first VideoFrame is not a keyframe"), &mut problems); }
+                if let Some(c) = ffmpeg.as_mut() {
+                    let mut buf = vec![0u8; w * h * 3];
+                    match c.stdout.as_mut().unwrap().read_exact(&mut buf) {
+                        Ok(()) => video_rgb = Some(p010_to_rgb(&buf, w, h)),
+                        Err(e) => note(format!("message {i}: the decoder produced no picture ({e})"), &mut problems),
+                    }
+                }
+            }
+            MessageType::TileFrame => {
+                tile_frames += 1;
+                match canvas.apply(&f.payload) {
+                    Ok(a) => {
+                        bc_tiles += a.bc_tiles;
+                        data_bytes += a.data_bytes;
+                        if a.video_tiles_on > 0 && video_rgb.is_none() { note(format!("message {i}: tiles masked with video before any video picture exists"), &mut problems); }
+                    }
+                    Err(e) => note(format!("message {i}: TileFrame rejected: {e}"), &mut problems),
+                }
+                let share = canvas.masked.iter().filter(|&&m| m).count() as f64 / canvas.masked.len() as f64;
+                share_sum += share;
+                share_max = share_max.max(share);
+                if tile_frames == 1 || Some(i) == last_tile || (png_every > 0 && tile_frames % png_every == 0) {
+                    let name = out_dir.join(format!("frame_{tile_frames:05}.png"));
+                    write_png(&name, w, h, &canvas.composite(video_rgb.as_deref()))?;
+                    pngs += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(mut c) = ffmpeg { let _ = c.wait(); }
+    println!("{tile_frames} tile frames ({:.1} MB of block data, {bc_tiles} BC tiles), {video_frames} video frames", data_bytes as f64 / 1e6);
+    println!("tiles shown from video: average {:.1}%, at most {:.1}%", share_sum * 100.0 / tile_frames.max(1) as f64, share_max * 100.0);
+    println!("{pngs} pictures written to {}", out_dir.display());
+    if problems.is_empty() {
+        println!("no rule violations");
+        Ok(())
+    } else {
+        println!("{} rule violations:", problems.len());
+        for p in problems.iter().take(10) { println!("  {p}"); }
+        Err("the recording breaks rules the receiver relies on".into())
+    }
 }

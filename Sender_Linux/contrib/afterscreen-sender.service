@@ -1,0 +1,18 @@
+[Unit]
+Description=Afterscreen Sender: stream the desktop to an Afterscreen Receiver
+Documentation=file://%h/work/afterscreen/Sender_Linux/README.md
+After=graphical-session.target pipewire.service
+PartOf=graphical-session.target
+
+[Service]
+# `run` finds the receiver, connects and reconnects when the link drops. It ends with status 0 when the
+# receiver itself ended the session (the person pressed disconnect there), and then stays stopped.
+ExecStart=%h/.local/bin/afterscreen run --connector virtual:2880x1620
+Restart=on-failure
+RestartSec=5
+# SIGTERM makes it send a Bye, so the receiver tidies up at once.
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+[Install]
+WantedBy=graphical-session.target

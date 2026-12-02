@@ -1,6 +1,7 @@
 //! Tile change detection and BC7/BC1 encoding on the CPU. No OS APIs.
 
 pub mod bc;
+pub mod replay;
 pub mod encoder;
 
 pub use encoder::{encode_marks, encode_plan_cpu, finish_frame, plan_marks, Adaptive, Classified, Compression, Plan, EncodedTileFrame, Motion, Policy, TileEncoder};
