@@ -1,0 +1,9 @@
+[package]
+name = "afterscreen-discovery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+afterscreen-protocol = { path = "../afterscreen-protocol" }
+mdns-sd = "0.13"

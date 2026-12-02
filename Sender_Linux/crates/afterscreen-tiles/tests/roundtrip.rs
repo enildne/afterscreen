@@ -1,0 +1,173 @@
+use afterscreen_tiles::bc::*;
+use afterscreen_tiles::{Compression, Frame, Motion, TileEncoder};
+
+fn flat(w: usize, h: usize, rgb: [u8; 3]) -> Vec<u8> {
+    (0..w * h).flat_map(|_| [rgb[2], rgb[1], rgb[0], 255]).collect()
+}
+
+fn max_err(a: &[Px; 16], b: &[Px; 16]) -> i32 {
+    a.iter().zip(b).flat_map(|(x, y)| (0..3).map(move |c| (x[c] as i32 - y[c] as i32).abs())).max().unwrap()
+}
+
+#[test]
+fn bc7_flat_colours_within_one_level() {
+    for rgb in [[255u8, 255, 255], [0, 0, 0], [242, 242, 242], [18, 52, 200], [1, 2, 3]] {
+        let px = [[rgb[0], rgb[1], rgb[2], 255]; 16];
+        let back = decode_bc7_mode6(&encode_bc7_block(&px));
+        assert!(max_err(&px, &back) <= 1, "{rgb:?} -> {:?}", back[0]);
+    }
+}
+
+#[test]
+fn bc7_gradient_error_is_small() {
+    let mut px = [[0u8; 4]; 16];
+    for i in 0..16 { let v = 100 + i as u8 * 3; px[i] = [v, v, v, 255]; }
+    let back = decode_bc7_mode6(&encode_bc7_block(&px));
+    assert!(max_err(&px, &back) <= 3);
+}
+
+#[test]
+fn bc7_two_colour_text_edge() {
+    let mut px = [[255u8, 255, 255, 255]; 16];
+    for i in [1, 5, 6, 10] { px[i] = [20, 20, 20, 255]; }
+    let back = decode_bc7_mode6(&encode_bc7_block(&px));
+    assert!(max_err(&px, &back) <= 4);
+}
+
+#[test]
+fn bc1_flat_grey_stays_neutral() {
+    for g in [242u8, 235, 128, 17, 255, 0] {
+        let px = [[g, g, g, 255]; 16];
+        let back = decode_bc1(&encode_bc1_block(&px));
+        let e = max_err(&px, &back);
+        let tint = (back[0][0] as i32 - back[0][1] as i32).abs().max((back[0][1] as i32 - back[0][2] as i32).abs());
+        assert!(e <= 4 && tint <= 4, "grey {g} -> {:?} (err {e})", back[0]);
+    }
+}
+
+#[test]
+fn bc1_white_is_exact() {
+    let px = [[255u8, 255, 255, 255]; 16];
+    let back = decode_bc1(&encode_bc1_block(&px));
+    assert_eq!(back[0][..3], [255, 255, 255]);
+}
+
+#[test]
+fn first_frame_is_full_then_only_changes() {
+    let (w, h) = (200, 100); // 4 x 2 tiles, edge tiles clipped
+    let mut a = flat(w, h, [30, 30, 30]);
+    let mut enc = TileEncoder::new();
+    let f = enc.encode(&Frame::packed(&a, w, h), 0, Compression::None).unwrap();
+    assert_eq!(f.dirty_tiles, f.total_tiles);
+    assert!(enc.encode(&Frame::packed(&a, w, h), 1, Compression::None).is_none());
+    // Touch one pixel in tile (1,0).
+    a[(5 * w + 70) * 4] = 200;
+    let f = enc.encode(&Frame::packed(&a, w, h), 2, Compression::None).unwrap();
+    assert_eq!(f.dirty_tiles, 1);
+    assert!(enc.encode(&Frame::packed(&a, w, h), 3, Compression::None).is_none());
+}
+
+#[test]
+fn alpha_only_change_is_not_a_change() {
+    let (w, h) = (64, 64);
+    let mut a = flat(w, h, [9, 9, 9]);
+    let mut enc = TileEncoder::new();
+    enc.encode(&Frame::packed(&a, w, h), 0, Compression::None).unwrap();
+    a[3] = 0;
+    assert!(enc.encode(&Frame::packed(&a, w, h), 1, Compression::None).is_none());
+}
+
+#[test]
+fn stride_larger_than_width_works() {
+    let (w, h, stride) = (70usize, 40usize, 70 * 4 + 32);
+    let mut buf = vec![0xEEu8; stride * h];
+    for y in 0..h { for x in 0..w { let i = y * stride + x * 4; buf[i..i + 4].copy_from_slice(&[10, 20, 30, 255]); } }
+    let mut enc = TileEncoder::new();
+    let f = enc.encode(&Frame::new(&buf, w, h, stride), 0, Compression::None).unwrap();
+    assert_eq!(f.dirty_tiles, 2); // 70x40 is 2x1 tiles of 64
+}
+
+#[test]
+fn lz4_shrinks_flat_content_and_payload_parses() {
+    let (w, h) = (1024, 512);
+    let a = flat(w, h, [240, 240, 240]);
+    let mut enc = TileEncoder::new();
+    enc.motion = Motion::Bc7;
+    let f = enc.encode(&Frame::packed(&a, w, h), 0, Compression::All).unwrap();
+    assert!(f.wire_bytes * 4 < f.raw_bytes, "wire {} raw {}", f.wire_bytes, f.raw_bytes);
+    assert_eq!(f.payload.len() % 16 == 0 || f.payload.len() > 16, true);
+}
+
+mod policy {
+    use afterscreen_protocol::framing::Frame as _F; // keep the protocol crate linked
+    use afterscreen_tiles::{Compression, Frame, Policy, TileEncoder};
+
+    const P: Policy = Policy { congested: false, bc7_motion_limit: 0, settle_limit: usize::MAX };
+
+    fn flat(w: usize, h: usize, v: u8) -> Vec<u8> { (0..w * h).flat_map(|_| [v, v, v, 255]).collect() }
+
+    /// Tile counts by format in a TileFrame payload: (bc7 tiles, bc1 tiles).
+    fn formats(payload: &[u8]) -> (usize, usize) {
+        let n = u16::from_le_bytes([payload[10], payload[11]]) as usize;
+        let (mut bc7, mut bc1) = (0, 0);
+        for i in 0..n {
+            let o = 12 + i * 8;
+            let count = u16::from_le_bytes([payload[o + 4], payload[o + 5]]) as usize;
+            match payload[o + 6] { 0 => bc7 += count, 1 => bc1 += count, _ => {} }
+        }
+        (bc7, bc1)
+    }
+
+    #[test]
+    fn still_change_is_bc7_then_motion_is_bc1_then_settles() {
+        let (w, h) = (64, 64); // one tile
+        let mut a = flat(w, h, 10);
+        let mut enc = TileEncoder::new();
+        enc.encode_adaptive(&Frame::packed(&a, w, h), 0, 0.0, P, Compression::None).unwrap(); // first frame: full, BC7
+        // Changes after a long pause: BC7.
+        a[0] = 99;
+        let e = enc.encode_adaptive(&Frame::packed(&a, w, h), 1, 5.0, P, Compression::None).unwrap();
+        assert_eq!(formats(&e.payload), (1, 0));
+        assert_eq!(enc.lossy_tiles(), 0);
+        // Changes again within 50 ms: motion, BC1 (no BC7 budget).
+        a[4] = 77;
+        let e = enc.encode_adaptive(&Frame::packed(&a, w, h), 2, 5.02, P, Compression::None).unwrap();
+        assert_eq!(formats(&e.payload), (0, 1));
+        assert_eq!(enc.lossy_tiles(), 1);
+        // Nothing arrives; once still for the settle delay, refine sends BC7 from the reference.
+        assert!(enc.refine(3, 5.05, usize::MAX, Compression::None).is_none());
+        let e = enc.refine(3, 5.2, usize::MAX, Compression::None).unwrap();
+        assert_eq!(formats(&e.payload), (1, 0));
+        assert_eq!(enc.lossy_tiles(), 0);
+        assert!(enc.refine(4, 6.0, usize::MAX, Compression::None).is_none());
+    }
+
+    #[test]
+    fn motion_within_bc7_budget_stays_bc7() {
+        let (w, h) = (64, 64);
+        let mut a = flat(w, h, 10);
+        let mut enc = TileEncoder::new();
+        let p = Policy { bc7_motion_limit: 4, ..P };
+        enc.encode_adaptive(&Frame::packed(&a, w, h), 0, 0.0, p, Compression::None).unwrap();
+        a[0] = 50;
+        enc.encode_adaptive(&Frame::packed(&a, w, h), 1, 1.0, p, Compression::None).unwrap();
+        a[4] = 60;
+        let e = enc.encode_adaptive(&Frame::packed(&a, w, h), 2, 1.01, p, Compression::None).unwrap();
+        assert_eq!(formats(&e.payload), (1, 0));
+        assert_eq!(enc.lossy_tiles(), 0);
+    }
+
+    #[test]
+    fn next_refinement_counts_down() {
+        let (w, h) = (64, 64);
+        let mut a = flat(w, h, 10);
+        let mut enc = TileEncoder::new();
+        enc.encode_adaptive(&Frame::packed(&a, w, h), 0, 0.0, P, Compression::None).unwrap();
+        a[0] = 50;
+        enc.encode_adaptive(&Frame::packed(&a, w, h), 1, 1.0, P, Compression::None).unwrap();
+        a[4] = 60;
+        enc.encode_adaptive(&Frame::packed(&a, w, h), 2, 1.01, P, Compression::None).unwrap();
+        let d = enc.next_refinement(1.05).unwrap();
+        assert!((d - 0.06).abs() < 1e-9, "{d}");
+    }
+}
