@@ -485,6 +485,88 @@ final class ReceiverSessionTests: XCTestCase {
         XCTAssertEqual(display.read { display.audioPackets.first?.samples }, [1, 2, 3, 4])
     }
 
+    /// A cursor channel that proves the session secret; its sealer signs the sender's input
+    private func provenChannel(_ w: Welcome, nonce: Data = Pairing.nonce(), proofToken: UInt32? = nil) throws -> (Connection, InputAuth.Sealer) {
+        var c: Connection?
+        let connected = expectation(description: "channel")
+        Connection.connect(host: "127.0.0.1", port: listener.port, interfaceName: nil, timeout: 2) { c = try? $0.get(); connected.fulfill() }
+        wait(for: [connected], timeout: 3)
+        let channel = try XCTUnwrap(c)
+        channel.start(queue: queue)
+        let secret = Handover.secret(key: nil, token: try XCTUnwrap(w.handoverToken))
+        let proof = InputAuth.channelProof(secret: secret, token: proofToken ?? w.channelToken, senderNonce: nonce)
+        channel.send(Message(type: .cursorChannel, payload: ChannelHello(token: w.channelToken, senderNonce: nonce, proof: proof).encode()))
+        return (channel, InputAuth.Sealer(key: InputAuth.channelKey(secret: secret, senderNonce: nonce), direction: .senderToReceiver))
+    }
+
+    private func controls(_ body: () throws -> Void) rethrows -> [InputControl] {
+        let lock = NSLock()
+        var got: [InputControl] = []
+        session.onInputControl = { lock.lock(); got.append($0); lock.unlock() }
+        try body()
+        // Delivered on the main queue: let it run
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        lock.lock(); defer { lock.unlock() }
+        return got
+    }
+
+    func testSignedInputOnAProvenChannelIsPlayedOnceInOrder() throws {
+        let w = try welcomed()
+        var (channel, sealer) = try provenChannel(w)
+        defer { channel.close(reason: "test end") }
+        let one = sealer.seal(.inputControl, InputWire.encode(InputControl.mode(1, side: .top)))!
+        let two = sealer.seal(.inputControl, InputWire.encode(InputControl.keepalive))!
+        let got = controls {
+            channel.send(Message(type: .inputControl, payload: one))
+            channel.send(Message(type: .inputControl, payload: two))
+            channel.send(Message(type: .inputControl, payload: one))
+            channel.send(Message(type: .inputControl, payload: InputWire.encode(InputControl.release)))
+        }
+        XCTAssertEqual(got, [.mode(1, side: .top), .keepalive], "the replay and the unsigned release are dropped")
+    }
+
+    func testInputOnAChannelWithoutProofIsDropped() throws {
+        let w = try welcomed()
+        let channel = try channel(w.channelToken)
+        defer { channel.close(reason: "test end") }
+        let got = controls {
+            channel.send(Message(type: .inputControl, payload: InputWire.encode(InputControl.keepalive)))
+        }
+        XCTAssertTrue(got.isEmpty)
+    }
+
+    func testAWrongProofIsRefusedAndAProvenChannelTakesOverFromAnUnprovenOne() throws {
+        let w = try welcomed()
+        // A stranger with the token but not the secret
+        let (bad, _) = try provenChannel(w, proofToken: w.channelToken &+ 1)
+        let closed = expectation(description: "closed")
+        bad.onClose = { _ in closed.fulfill() }
+        wait(for: [closed], timeout: 3)
+        // One that only knows the token holds the place...
+        let squatter = try channel(w.channelToken)
+        defer { squatter.close(reason: "test end") }
+        Thread.sleep(forTimeInterval: 0.2)
+        // ...until the real sender proves the secret
+        var (real, sealer) = try provenChannel(w)
+        defer { real.close(reason: "test end") }
+        let got = controls {
+            real.send(Message(type: .inputControl, payload: sealer.seal(.inputControl, InputWire.encode(InputControl.keepalive))!))
+        }
+        XCTAssertEqual(got, [.keepalive])
+    }
+
+    func testANonceIsNotTakenTwice() throws {
+        let w = try welcomed()
+        let nonce = Pairing.nonce()
+        let (first, _) = try provenChannel(w, nonce: nonce)
+        defer { first.close(reason: "test end") }
+        Thread.sleep(forTimeInterval: 0.2)
+        let (again, _) = try provenChannel(w, nonce: nonce)
+        let closed = expectation(description: "closed")
+        again.onClose = { _ in closed.fulfill() }
+        wait(for: [closed], timeout: 3)
+    }
+
     func testChannelWithAnotherTokenIsRefused() throws {
         let good = try token()
         let channel = try channel(good &+ 1)

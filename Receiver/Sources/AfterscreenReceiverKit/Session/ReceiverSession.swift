@@ -192,6 +192,11 @@ public final class ReceiverSession {
     /// Second connection for cursor and audio; never waits behind frames
     private var cursorChannel: Connection?
     private let channelToken = UInt32.random(in: 1...UInt32.max)
+    /// What the cursor channel proved: its input is opened, and the answers sealed, with these; nil: cursor and sound only
+    private var cursorOpener: InputAuth.Opener?
+    private var cursorSealer: InputAuth.Sealer?
+    /// Nonces channels proved with in this session: one is never taken twice
+    private var channelNonces: Set<Data> = []
     /// Proven by a connection taking the session over
     private let handoverToken = Pairing.nonce()
     /// Pairing key the sender proved; nil when admitted without one
@@ -665,9 +670,11 @@ public final class ReceiverSession {
 
     private func input(_ m: Message) {
         guard !gated, currentPeer != nil else { return }
-        if m.type == .inputEvent, let event = try? InputWire.decodeEvent(m.payload) {
+        // Only what the channel's key signed, in order: a stranger's bytes and replays are dropped
+        guard let payload = cursorOpener?.open(m.type, m.payload) else { return }
+        if m.type == .inputEvent, let event = try? InputWire.decodeEvent(payload) {
             DispatchQueue.main.async { [weak self] in self?.onInputEvent?(event) }
-        } else if m.type == .inputControl, let control = try? InputWire.decodeControl(m.payload) {
+        } else if m.type == .inputControl, let control = try? InputWire.decodeControl(payload) {
             DispatchQueue.main.async { [weak self] in self?.onInputControl?(control) }
         }
     }
@@ -675,7 +682,9 @@ public final class ReceiverSession {
     /// Any queue: to the sender on the cursor channel; nothing while it is down
     public func sendInput(_ control: InputControl) {
         queue.async { [weak self] in
-            self?.cursorChannel?.send(Message(type: .inputControl, payload: InputWire.encode(control)))
+            guard let self = self, let channel = self.cursorChannel, self.cursorSealer != nil,
+                  let sealed = self.cursorSealer?.seal(.inputControl, InputWire.encode(control)) else { return }
+            channel.send(Message(type: .inputControl, payload: sealed))
         }
     }
 
@@ -717,7 +726,11 @@ public final class ReceiverSession {
             guard let self = self, let c = c else { return }
             self.handovers[ObjectIdentifier(c)] = nil
             if self.takeover === c { self.takeover = nil }
-            if self.cursorChannel === c { self.cursorChannel = nil }
+            if self.cursorChannel === c {
+                self.cursorChannel = nil
+                self.cursorOpener = nil
+                self.cursorSealer = nil
+            }
         }
         // Read once at start: a takeover's frames need backpressure
         c.readGate = { [weak self, weak c] m in
@@ -740,7 +753,24 @@ public final class ReceiverSession {
         if ended || m.type == .hello && isStale && handovers.isEmpty && takeover == nil { return giveWay(to: c) }
         if m.type == .handover { return askHandover(c, m) }
         // A second channel only right after a handover
-        guard m.type == .cursorChannel, (try? ChannelWire.decode(m.payload)) == channelToken, cursorChannel == nil || cursorReplaceable else {
+        // A channel that proves the session secret may take the place of one that does not
+        var proven: SymmetricKey?
+        let hello = m.type == .cursorChannel ? try? ChannelHello.decode(m.payload) : nil
+        var refused = hello == nil || hello?.token != channelToken
+        if let hello = hello, let nonce = hello.senderNonce, let proof = hello.proof {
+            // Offering a proof that fails, or a nonce taken before, is not an honest sender
+            let secret = Handover.secret(key: sessionKey, token: handoverToken)
+            if !channelNonces.contains(nonce),
+               Pairing.matches(proof, InputAuth.channelProof(secret: secret, token: channelToken, senderNonce: nonce)) {
+                if channelNonces.count >= 64 { channelNonces.removeAll() }
+                channelNonces.insert(nonce)
+                proven = InputAuth.channelKey(secret: secret, senderNonce: nonce)
+            } else {
+                refused = true
+            }
+        }
+        let open = cursorChannel == nil || cursorReplaceable || (proven != nil && cursorOpener == nil)
+        guard !refused, open else {
             c.send(.bye, json: Bye(reason: "Receiver is busy with another sender"))
             c.closeAfterFlush(reason: "busy")
             return
@@ -748,6 +778,8 @@ public final class ReceiverSession {
         cursorReplaceable = false
         cursorChannel?.close(reason: "replaced")
         cursorChannel = c
+        cursorOpener = proven.map { InputAuth.Opener(key: $0, direction: .senderToReceiver) }
+        cursorSealer = proven.map { InputAuth.Sealer(key: $0, direction: .receiverToSender) }
     }
 
     /// Same admission as a session over that link
@@ -898,6 +930,8 @@ public final class ReceiverSession {
         if pairing != nil, let auth = auth { DispatchQueue.main.async { auth.onCode(nil, "") } }
         cursorChannel?.close(reason: reason)
         cursorChannel = nil
+        cursorOpener = nil
+        cursorSealer = nil
         handovers.values.forEach { $0.connection.close(reason: reason) }
         handovers.removeAll()
         takeover?.close(reason: reason)

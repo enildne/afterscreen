@@ -564,18 +564,11 @@ public enum PingWire {
     }
 }
 
-/// cursorChannel: u32 session token from welcome
+/// cursorChannel: u32 session token from welcome; see `ChannelHello` for the proof that follows
 public enum ChannelWire {
-    public static func encode(_ token: UInt32) -> Data {
-        var w = ByteWriter(capacity: 4)
-        w.u32(token)
-        return w.data
-    }
+    public static func encode(_ token: UInt32) -> Data { ChannelHello(token: token).encode() }
 
-    public static func decode(_ data: Data) throws -> UInt32 {
-        var r = ByteReader(data)
-        return try r.u32()
-    }
+    public static func decode(_ data: Data) throws -> UInt32 { try ChannelHello.decode(data).token }
 }
 
 /// One keyboard or mouse event from the sender's own devices
@@ -622,6 +615,7 @@ public enum InputControl: Equatable {
 
 /// Keyboard and mouse sharing, as inputEvent (0x2A, sender → receiver) and inputControl (0x2B, both ways)
 /// Both ride the cursor channel; only to a receiver whose welcome says `inputInjection`
+/// Each payload ends with `u32 seq, u8[16] tag` (see `InputAuth`); the layouts below are what comes before
 /// Little-endian; payload = u8 kind, then the fields:
 ///
 ///     inputEvent
