@@ -102,6 +102,10 @@ final class InputInjector {
     var onMode: ((UInt8) -> Void)?
     /// `InputOptionFlags` the sender asked for
     private(set) var flags: UInt8 = 0
+    /// Entered by the hotkey: the sender may send where its pointer was
+    private var awaitingPosition = false
+    /// Where the stream's picture is on screen; nil: no position to give
+    var streamArea: (() -> CGRect?)?
     /// This side gave input back, and why; after `onActive(false)`
     var onGiveBack: ((InputControl.Reason) -> Void)?
     /// The sender's edge for `mode` 1; input arrives at `side.arrival` here, and leaves by it
@@ -156,6 +160,8 @@ final class InputInjector {
             guard allowed() else { return sendControl?(.leave(y: nil, reason: .timeout)) ?? () }
             activate(y: y)
         case .release:
+            // The hotkey: where the pointer is, for the sender to put its own there
+            if active { sendPosition(position) }
             deactivate()
         case .keepalive:
             lastHeard = ProcessInfo.processInfo.systemUptime
@@ -165,6 +171,13 @@ final class InputInjector {
             self.side = side
             self.flags = flags
             requested = m
+        case let .position(x, y):
+            // The hotkey brought input: the pointer goes where the sender's was, on the picture
+            guard active, awaitingPosition, let area = streamArea?(), area.width > 0, area.height > 0 else { return }
+            awaitingPosition = false
+            let p = InputGeometry.clamp(CGPoint(x: area.minX + CGFloat(x) * area.width, y: area.minY + CGFloat(y) * area.height), to: screens())
+            position = p
+            warp(p)
         case .leave:
             break
         }
@@ -172,6 +185,7 @@ final class InputInjector {
 
     /// The sender's pointer takes over; a hotkey leaves it where this Mac's pointer is
     private func activate(y: Float?) {
+        awaitingPosition = y == nil
         // Presses left from before, a handover's: lifted, not carried into this stretch
         liftAll()
         let all = screens()
@@ -206,9 +220,20 @@ final class InputInjector {
         giveBack(y: nil, reason: reason)
     }
 
+    /// As a share of the stream's picture, when the sender asked
+    private func sendPosition(_ p: CGPoint) {
+        guard flags & InputOptionFlags.pointer != 0, let area = streamArea?(), area.width > 0, area.height > 0 else { return }
+        let x = min(max((p.x - area.minX) / area.width, 0), 1)
+        let y = min(max((p.y - area.minY) / area.height, 0), 1)
+        sendControl?(.position(x: Float(x), y: Float(y)))
+    }
+
     private func giveBack(y: Float?, reason: InputControl.Reason) {
+        // A click: where it was, for the sender to put its pointer there
+        let click = reason == .click ? (CGEvent(source: nil)?.location ?? position) : nil
         deactivate()
         sendControl?(.leave(y: y, reason: reason))
+        if let p = click { sendPosition(p) }
         onGiveBack?(reason)
     }
 
@@ -217,6 +242,7 @@ final class InputInjector {
         guard active else { return }
         liftAll()
         active = false
+        awaitingPosition = false
         timer?.invalidate()
         timer = nil
         onActive?(false)

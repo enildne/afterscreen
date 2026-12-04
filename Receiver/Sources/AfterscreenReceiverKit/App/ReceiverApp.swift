@@ -128,6 +128,7 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
             }
             if !on, self.input.flags & InputOptionFlags.raise != 0 { self.screen?.bringToFront() }
         }
+        input.streamArea = { [weak self] in self?.screen?.pictureScreenRect }
         input.onMode = { [weak self] _ in self?.updatePointer() }
         // Pushed out past the top or bottom edge: the stream, which shows the sender, comes to the front
         input.onGiveBack = { [weak self] reason in

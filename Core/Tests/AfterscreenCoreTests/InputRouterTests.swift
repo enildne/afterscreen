@@ -374,6 +374,54 @@ final class InputRouterTests: XCTestCase {
         XCTAssertEqual(r.place, .remote)
     }
 
+    func testAClickReturnPutsThePointerWhereTheClickWasOnTheStream() {
+        let r = router(.hotkey)
+        r.streamArea = { CGRect(x: 100, y: 50, width: 1000, height: 600) }
+        _ = r.handle(key(0x1D, true, flags: optionDown), at: .zero)
+        warps = []
+        r.receive(.leave(y: nil, reason: .click))
+        r.receive(.position(x: 0.5, y: 0.25))
+        XCTAssertEqual(warps, [CGPoint(x: 600, y: 200)])
+        // Once: a second one, or one with no click return before it, is ignored
+        r.receive(.position(x: 0, y: 0))
+        XCTAssertEqual(warps.count, 1)
+    }
+
+    func testTheHotkeySendsTheStreamedPositionOfThePointer() {
+        let r = router(.hotkey)
+        r.streamArea = { CGRect(x: 100, y: 50, width: 1000, height: 600) }
+        XCTAssertEqual(r.handle(key(0x1D, true, flags: optionDown), at: CGPoint(x: 600, y: 200)), .swallow)
+        XCTAssertEqual(controls, [.enter(y: nil, reason: .hotkey, modifiers: 0), .position(x: 0.5, y: 0.25)])
+        // Off the streamed display: no position
+        let r2 = router(.hotkey)
+        r2.streamArea = { CGRect(x: 100, y: 50, width: 1000, height: 600) }
+        _ = r2.handle(key(0x1D, true, flags: optionDown), at: CGPoint(x: 50, y: 20))
+        XCTAssertEqual(controls, [.enter(y: nil, reason: .hotkey, modifiers: 0)])
+    }
+
+    func testAHotkeyReturnAlsoTakesThePointerToWhereItWasAndALatePositionIsIgnored() {
+        let r = router(.hotkey)
+        r.streamArea = { CGRect(x: 0, y: 0, width: 1000, height: 600) }
+        _ = r.handle(key(0x1D, true, flags: optionDown), at: .zero)
+        _ = r.handle(key(0x1D, false, flags: optionDown), at: .zero)
+        _ = r.handle(key(0x1D, true, flags: optionDown), at: .zero)
+        XCTAssertEqual(r.place, .local)
+        warps = []
+        r.receive(.position(x: 0.5, y: 0.5))
+        XCTAssertEqual(warps, [CGPoint(x: 500, y: 300)])
+        // No return before it, or too late: ignored
+        warps = []
+        r.receive(.position(x: 0.1, y: 0.1))
+        XCTAssertTrue(warps.isEmpty)
+        _ = r.handle(key(0x1D, false, flags: 0), at: .zero)
+        _ = r.handle(key(0x1D, true, flags: optionDown), at: .zero)
+        XCTAssertEqual(r.place, .remote)
+        r.receive(.leave(y: nil, reason: .click))
+        r.tick(); r.tick(); r.tick()
+        r.receive(.position(x: 0.5, y: 0.5))
+        XCTAssertTrue(warps.isEmpty, "too late")
+    }
+
     func testStreamedDisplayOwnFreeEdgeIsPreferred() {
         // External monitor, the streamed display, and the laptop screen side by side
         let ext = CGRect(x: -1920, y: 0, width: 1920, height: 1080)

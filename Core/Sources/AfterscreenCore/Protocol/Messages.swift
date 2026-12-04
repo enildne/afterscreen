@@ -619,6 +619,12 @@ public enum InputControl: Equatable {
     /// Sender → receiver: 0 off, 1 edge, 2 click and hotkey; the sender's edge for 1
     /// `flags`: `InputOptionFlags`, for what the receiver does as input moves
     case mode(UInt8, side: InputSide, flags: UInt8 = 0)
+    /// Where a pointer is on the stream's picture, 0...1 across and down, in both directions:
+    /// - receiver → sender, after a hotkey release or a leave for a click, when the sender asked
+    ///   (`InputOptionFlags.pointer`): where the receiver's pointer was
+    /// - sender → receiver, right after an enter by the hotkey, when the sender's pointer is on the streamed display:
+    ///   where it was; the receiver puts its pointer at the same place on the picture
+    case position(x: Float, y: Float)
 }
 
 /// Keyboard and mouse sharing, as inputEvent (0x2A, sender → receiver) and inputControl (0x2B, both ways)
@@ -640,6 +646,10 @@ public enum InputControl: Equatable {
 ///       4 keepalive                                      sender → receiver, 1 per second while remote;
 ///                                                        the receiver answers each with one; 4 s without an answer: the sender takes input back
 ///       5 mode     u8 mode, u8 side                      0 off, 1 edge, 2 click + hotkey; side may be left out: 0
+///       6 position f32 x, f32 y                        receiver → sender, after a release or a leave by click, when flags bit 2 (4) was set;
+///                                                        sender → receiver, right after an enter by the hotkey, if its pointer is on the streamed display:
+///                                                        0...1 across and down the stream's picture on the receiver;
+///                                                        the sender may put its pointer there
 ///     side: the sender's edge input leaves by: 0 right, 1 left, 2 top, 3 bottom
 ///       it arrives at the receiver's opposite edge (right ↔ left), and leaves there to come back;
 ///       for top and bottom, at the receiver's same edge, and leaves by pushing out past it again
@@ -699,6 +709,8 @@ public enum InputWire {
             w.u8(5); w.u8(m); w.u8(side.rawValue)
             // Only when set: what an older receiver reads is unchanged
             if flags != 0 { w.u8(flags) }
+        case let .position(x, y):
+            w.u8(6); w.f32(x); w.f32(y)
         }
         return w.data
     }
@@ -720,6 +732,10 @@ public enum InputWire {
             // Older senders send no side
             let side = (try? r.u8()).flatMap(InputSide.init(rawValue:)) ?? .right
             return .mode(m, side: side, flags: (try? r.u8()) ?? 0)
+        case 6:
+            let x = try r.f32(), y = try r.f32()
+            guard x.isFinite, y.isFinite else { throw FramingError.invalid("input position") }
+            return .position(x: min(max(x, 0), 1), y: min(max(y, 0), 1))
         case let kind: throw FramingError.invalid("input control \(kind)")
         }
     }
