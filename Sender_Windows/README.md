@@ -54,6 +54,55 @@ Mac **Afterscreen Sender**와 같은 프로토콜(protocol 11)로 Receiver에 �
 - 강제 종료(`taskkill`) 시 VDD가 켜진 채 남을 수 있음 → 정상 Quit/Disconnect, 또는 장치 관리자에서 Virtual Display Driver disable.
 - QSV 인코더를 만들고 버릴 때마다 드라이버 Working Set 잔여(~수백 MB)가 남을 수 있음(재연결 시 WS 증가).
 
+## 키보드·마우스 공유
+
+이 PC의 키보드와 마우스로 Receiver Mac을 조작합니다. Mac Sender의 입력 공유와 같은 wire 형식(`inputEvent` 0x2A, `inputControl` 0x2B, 서명 포함)을 쓰므로 **Receiver는 수정하지 않았습니다.** 규칙은 Mac 저장소 README의 "Input sharing"과 "Input authentication"입니다.
+
+### 쓰는 법
+
+- 설정 카드 "키보드와 마우스"에서 켭니다(기본은 꺼짐, Mac과 같음). 방식은 세 가지입니다: **단축키만**(Alt+Z로만 전환), **+ 클릭**(Receiver 창을 클릭해도 돌아옴), **+ 가장자리**(화면 가장자리를 밀어도 넘어감; 오른쪽·왼쪽·위·아래 선택).
+- 기본 단축키는 **Alt+Z**(Mac의 Option+Z와 같은 키)입니다. 카드의 단축키 버튼을 눌러 Ctrl·Alt·Windows 중 하나가 든 다른 조합으로 바꿀 수 있습니다.
+- **입력만 공유**: "… 화면 스트림"을 끄면 화면만 멈추고 연결과 입력 공유는 남습니다(Receiver의 `streamPause`를 받는 경우). 다시 켜면 링크 측정부터 다시 시작합니다. Receiver의 메뉴에서도 켜고 끌 수 있습니다.
+- 입력이 이 PC로 돌아오면 (설정을 켠 경우) 스트리밍 중인 화면에 짧은 알림이 뜹니다. 알림 영역 아이콘의 툴팁에는 입력이 이 PC에 있으면 `S`, Receiver에 있으면 `R`이 붙습니다.
+
+### 먼저 필요한 것
+
+- Receiver 설정에서 입력 공유를 허용하고 손쉬운 사용 권한을 줘야 합니다(Receiver가 `inputInjection: true`를 알려 줘야 이 센더가 입력을 보냅니다).
+- Receiver는 **신뢰된 센더**에게만 입력을 재생합니다: 페어링 키를 증명한 센더, 또는 Thunderbolt·USB 점대점 케이블 연결(Receiver 기준; **이더넷은 케이블로 치지 않으므로** 이더넷에서는 페어링이 필요합니다). "페어링한 Mac만"을 꺼 두면 페어링 안 된 센더는 접속은 되지만 입력은 거절됩니다. 이 센더를 한 번 페어링해 두세요(키를 가진 센더는 그 옵션이 꺼져 있어도 접속할 때 키를 증명합니다). 개발용: `AFTERSCREEN_REPAIR=1`로 코드 페어링을 다시 시작합니다.
+
+### 동작 방식
+
+- 키는 **위치**로 보냅니다: 스캔 코드를 USB HID usage로 바꿉니다(레이아웃과 상관없음, 한/영·한자·JIS·F13–F24 포함). Windows 키는 Command(Meta), Alt는 Option으로 갑니다. Num Lock이 만드는 가짜 Shift는 거릅니다(진짜 오른쪽 Shift는 확장 키 플래그와 함께 오므로 가상 키로 구분합니다).
+- **한국어 배열**은 후크가 보기 전에 Shift+Space를 한/영 키로, Ctrl+Space를 한자 키로 바꿔 전달합니다. 이 센더는 둘을 원래의 Space(Shift+Space, Ctrl+Space)로 되돌려 보냅니다.
+- **한글 입력 소스 전환**: Mac은 Shift+Space(또는 Caps Lock)로 바꿉니다. 입력이 Mac에 있는 동안 **한/영 키**와 **Caps Lock**을 Mac에 Shift+Space 한 번으로 보내는 옵션이 있습니다(둘 다 기본 켜짐, 카드에서 끔; Caps Lock을 켜 두면 Mac에서는 대문자 잠금이 걸리지 않습니다).
+- 입력이 Mac에 있는 동안 **눌린 수정키(Ctrl·Alt·Shift·Windows)는 이 PC로 보이지 않습니다**: Windows 키 한 번은 시작 화면을, Ctrl 한 번은 포인터 위치 표시를, Alt 한 번은 메뉴를 여는 등 이 PC에서 따로 반응하기 때문입니다. 전환 전에 눌러 둔 키는 그 키의 뗌이 그대로 전달되어 눌린 채로 남지 않습니다.
+- **휠 방향**: 위·아래(기본 반대로)와 좌·우를 카드에서 뒤집을 수 있습니다. Mac의 스크롤 설정(자연스러운 스크롤)에 맞춰 고르세요.
+- 입력이 Receiver에 있는 동안 이 PC의 포인터는 가운데에 고정되고(화면 끝에 막히지 않도록), 이동량은 거기서부터의 거리입니다(포인터 가속이 적용된 값). 휠은 120단위를 모아 칸 수로 보냅니다. 클릭 횟수는 시스템의 더블클릭 시간·거리로 셉니다.
+- Alt나 Windows를 누른 채 삼킨 키가 있으면 메뉴·시작 화면이 열리지 않도록 빈 키를 하나 넣습니다.
+- 서명은 하지만 **암호화는 하지 않습니다**: 키 입력 내용은 네트워크에서 읽을 수 있습니다.
+
+### 한계
+
+- **입력만 공유**(화면 스트림 끔) 중에는 Receiver 쪽에 "입력이 …에 있습니다" 알림이 뜨지 않습니다. Receiver가 알림을 받은 화면 위에만 그리기 때문이며, Windows로 돌아올 때의 알림은 정상으로 뜹니다.
+- Ctrl+Space(macOS 기본 입력 소스 전환 단축키)는 Mac에서 **누르고 있어야** 입력 소스가 바뀝니다. Receiver가 재생하는 키 이벤트에서 오는 동작으로, Shift+Space와 Caps Lock(위 옵션)은 한 번 눌러서 바뀝니다.
+- 관리자 권한으로 실행한 창과 UAC 화면의 입력은 일반 권한 프로세스의 후크로 가로챌 수 없습니다. Ctrl+Alt+Del, Win+L도 마찬가지입니다.
+- 저수준 후크와 키 입력 전송이라 백신이 키 입력 감시로 오탐할 수 있습니다(코드 서명 없음).
+- 후크는 콜백이 약 300 ms 넘게 걸리면 Windows가 말없이 떼어 냅니다. 콜백은 큐에 넣고 바로 돌아오게 만들었고, 4초마다 후크가 살아 있는지 확인해(보이지 않는 키 하나를 보내 후크가 듣는지 봄) 죽었으면 다시 붙입니다.
+
+### 진단·개발용
+
+- `AFTERSCREEN_INPUT=hotkeyOnly|hotkey|edge`, `AFTERSCREEN_INPUT_SIDE=right|left|top|bottom`: CLI에서 입력 공유를 켭니다.
+- `AFTERSCREEN_INPUT_PROBE=1`: 입력 채널이 서면 실제 입력을 보내지 않고 입력을 Receiver에 6.5초 줬다가 돌려받아, Receiver가 서명된 keepalive에 응답하는지 확인합니다.
+- `AFTERSCREEN_INPUT_ONLY_TEST=1`: 스트림을 멈추고(입력만 공유) 입력이 되는지 확인한 뒤 다시 켭니다.
+- `AFTERSCREEN_INPUT_VERBOSE=1`: 주고받는 제어 메시지와 수정키 이벤트를 출력합니다.
+- 테스트: Mac의 고정 벡터(`InputAuthTests`, `InputWireTests`)와 라우터 테스트(`InputRouterTests`)를 C#으로 옮겼고, `FakeReceiver`가 증명·서명·keepalive 응답을 Receiver와 같은 규칙으로 검사합니다.
+
+### 아직 확인하지 못한 것
+
+- 후크로 가로챈 이 PC의 실제 키보드와 마우스로 Mac을 오래 쓰는 것: 포인터 고정, 스크롤 방향, 모든 키(특히 한/영, 오른쪽 Shift, 방향키)의 재생. 사용하면서 보완합니다.
+- 다중 모니터·DPI가 섞인 구성에서의 가장자리 전환.
+- 가장자리 방식과 전체 화면 가장자리의 실사용.
+
 ## NVIDIA 인코더
 
 Intel + NVIDIA 듀얼 GPU 노트북에서 VDD가 **NVIDIA 어댑터**에 붙는 경우를 위한 경로입니다. 캡처와 영상 인코딩을 그 어댑터에서 함께 하고(GPU 텍스처 그대로, CPU 읽기 없음), BGRA→P010 변환도 같은 디바이스의 VideoProcessor로 합니다.

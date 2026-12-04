@@ -57,6 +57,8 @@ public sealed class MainWindow : Window
         root.Children.Add(_footer);
         Content = root;
 
+        PreviewKeyDown += OnPreviewKeyDown;
+        Deactivated += (_, _) => StopRecordingHotkey();
         _m.Changed += () => Dispatcher.BeginInvoke(new Action(Refresh));
         _timer.Tick += (_, _) => Refresh();
         _timer.Start();
@@ -492,7 +494,9 @@ public sealed class MainWindow : Window
         if (s is { Phase: SessionPhase.Pairing, PairingName: { } pairing })
             items.Add(PairingCard(pairing, s.WrongCodes > 0));
 
+        if (StreamCard(receiver) is { } streamCard) items.Add(streamCard);
         items.Add(SoundCard(receiver, mac));
+        items.Add(InputCard(receiver, mac));
         if (s is { Phase: SessionPhase.Streaming })
             items.Add(BrightnessCard(receiver, mac));
 
@@ -674,6 +678,158 @@ public sealed class MainWindow : Window
         if (!canFollow || !_m.BrightnessFollows)
             rows.Add(_ui.LevelSliderLive(() => receiver, () => _m.Brightness, _m.SetReceiverBrightness, "☀", "☀"));
         return Ui.Card(L10n.T("Brightness", "밝기"), rows.ToArray());
+    }
+
+    /// <summary>The picture on or off (Mac "Show <receiver>'s screen"): off keeps the connection and the shared keyboard and mouse.</summary>
+    private UIElement? StreamCard(string receiver)
+    {
+        if (_m.Snapshot?.Peer is not { InputInjection: true } || !_m.CanPauseStream) return null;
+        var stream = Ui.SwitchRow(L10n.T($"Show {receiver}'s screen", $"{receiver} 화면 스트림"), !_m.InputOnly, _m.SetStream,
+            L10n.T($"Off: the picture stops and only the keyboard and mouse stay shared with {receiver}, until you turn it on again. Connecting always starts with the picture.",
+                   $"끄면 화면 스트림만 멈추고 {receiver}와 키보드·마우스 공유만 남습니다. 다시 켜면 화면이 돌아옵니다. 연결할 때는 항상 화면부터 시작합니다."));
+        // With sharing off the picture cannot stop: nothing would be left
+        var row = _m.InputMode == Afterscreen.Sender.Input.InputSharingMode.Off && !_m.InputOnly
+            ? Ui.Unavailable(stream, L10n.T("Turn on input sharing to stop the picture", "화면을 멈추려면 입력 공유를 켜세요"))
+            : stream;
+        return Ui.Card(L10n.T("Screen", "화면"), new List<UIElement> { row });
+    }
+
+    /// <summary>Keyboard and mouse sharing: this PC's keyboard and mouse drive the receiver Mac (Mac "Keyboard and mouse").</summary>
+    private UIElement InputCard(string receiver, string mac)
+    {
+        var plays = _m.Snapshot?.Peer is { InputInjection: true };
+        var modes = new[]
+        {
+            Afterscreen.Sender.Input.InputSharingMode.Off,
+            Afterscreen.Sender.Input.InputSharingMode.HotkeyOnly,
+            Afterscreen.Sender.Input.InputSharingMode.Hotkey,
+            Afterscreen.Sender.Input.InputSharingMode.Edge,
+        };
+        var hotkey = _m.InputHotkey.Label;
+        var rows = new List<UIElement>();
+        var modeRow = Ui.Row(L10n.T("Share input", "입력 공유"),
+            Ui.Segmented(new[] { L10n.T("Off", "끔"), L10n.T("Hotkey", "단축키"), L10n.T("+ Click", "+ 클릭"), L10n.T("+ Edge", "+ 가장자리") },
+                Array.IndexOf(modes, _m.InputMode), i => _m.SetInputMode(modes[Math.Clamp(i, 0, modes.Length - 1)])),
+            L10n.T($"Use this PC's keyboard and mouse on {receiver}. Hotkey: {hotkey} takes input to {receiver} and brings it back. + Click: a click on {receiver}'s window also brings it back. + Edge: pushing the screen edge takes it over too. {receiver} must allow it in its settings.",
+                   $"이 PC의 키보드와 마우스로 {receiver}를 조작합니다. 단축키: {hotkey}로 입력을 {receiver}로 보내고 되돌립니다. + 클릭: {receiver} 창을 클릭해도 되돌아옵니다. + 가장자리: 화면 가장자리를 밀어도 넘어갑니다. {receiver}의 설정에서 허용해야 합니다."));
+        rows.Add(plays ? modeRow : Ui.Unavailable(modeRow, L10n.T($"{receiver} does not offer input sharing (older, switched off, or without its permission)",
+            $"{receiver}에서 입력 공유를 받지 않습니다(예전 버전, 꺼짐, 또는 권한 없음)")));
+        if (plays && _m.InputMode != Afterscreen.Sender.Input.InputSharingMode.Off)
+        {
+            if (_m.InputMode == Afterscreen.Sender.Input.InputSharingMode.Edge)
+            {
+                var sides = new[] { Protocol.InputSide.Right, Protocol.InputSide.Left, Protocol.InputSide.Top, Protocol.InputSide.Bottom };
+                rows.Add(Ui.Row(L10n.T("Edge", "가장자리"),
+                    Ui.Segmented(new[] { L10n.T("Right", "오른쪽"), L10n.T("Left", "왼쪽"), L10n.T("Top", "위"), L10n.T("Bottom", "아래") },
+                        Array.IndexOf(sides, _m.InputSide), i => _m.SetInputSide(sides[Math.Clamp(i, 0, sides.Length - 1)])),
+                    L10n.T($"The edge of this PC's screens input leaves by. It arrives at {receiver}'s opposite edge (the same edge for top and bottom).",
+                           $"입력이 넘어가는 이 PC 화면의 가장자리입니다. {receiver}에는 반대쪽 가장자리로 들어옵니다(위·아래는 같은 쪽).")));
+            }
+            rows.Add(Ui.SwitchRow(L10n.T("Right/left edge while full screen", "전체 화면일 때 좌우 가장자리"), Settings_InputFullScreenEdge(),
+                on => _m.SetInputFullScreenEdge(on),
+                L10n.T($"While {receiver}'s stream is full screen (or input only), pushing the right or left edge also takes input over, whatever the mode above.",
+                       $"{receiver} 화면이 전체 화면(또는 입력만 공유)일 때는 위 방식과 상관없이 오른쪽·왼쪽 가장자리를 밀어도 입력이 넘어갑니다.")));
+            if (Settings_InputFullScreenEdge())
+                rows.Add(Ui.Row(L10n.T("Full screen edge", "전체 화면 가장자리"),
+                    Ui.Segmented(new[] { L10n.T("Right", "오른쪽"), L10n.T("Left", "왼쪽") },
+                        _m.InputFullScreenSide == Protocol.InputSide.Left ? 1 : 0,
+                        i => _m.SetInputFullScreenEdge(true, i == 1 ? Protocol.InputSide.Left : Protocol.InputSide.Right)),
+                    L10n.T($"The edge of this PC that leads to {receiver} while it is full screen; {receiver}'s opposite edge brings input back.",
+                           $"{receiver}가 전체 화면일 때 넘어가는 이 PC의 가장자리입니다. {receiver}의 반대쪽 끝으로 밀면 돌아옵니다.")));
+            rows.Add(Ui.SwitchRow(L10n.T($"Show a notice on {receiver}", $"{receiver}에 알림 표시"), _m.Settings.InputNotice, _m.SetInputNotice,
+                L10n.T("A short notice when input arrives or leaves.", "입력이 넘어올 때와 돌아갈 때 짧게 알려 줍니다.")));
+            rows.Add(Ui.SwitchRow(L10n.T($"Bring {receiver}'s picture to the front", $"{receiver} 화면을 앞으로"), _m.Settings.InputRaiseStream, _m.SetInputRaiseStream,
+                L10n.T("Whenever input leaves the receiver, its stream window comes to the front.", "입력이 수신기를 떠날 때마다 스트림 창을 앞으로 가져옵니다.")));
+            rows.Add(Ui.SwitchRow(L10n.T("Reverse the wheel (up/down)", "휠 방향 반대로 (위·아래)"), _m.Settings.InputReverseWheel,
+                on => _m.SetInputReverseWheel(on, _m.Settings.InputReverseHWheel),
+                L10n.T($"Flips this PC's wheel while input is on {receiver}. Turn it on if scrolling feels the wrong way round there.",
+                       $"입력이 {receiver}에 있는 동안 이 PC의 휠 방향을 뒤집습니다. {receiver}에서 스크롤이 반대로 느껴지면 켜세요.")));
+            rows.Add(Ui.SwitchRow(L10n.T("Reverse the wheel (left/right)", "휠 방향 반대로 (좌·우)"), _m.Settings.InputReverseHWheel,
+                on => _m.SetInputReverseWheel(_m.Settings.InputReverseWheel, on)));
+            rows.Add(Ui.SwitchRow(L10n.T($"Hangul key switches {receiver}'s input", $"한/영 키로 {receiver} 입력 전환"), _m.Settings.InputHangulKey,
+                on => _m.SetInputSourceKeys(on, _m.Settings.InputCapsKey),
+                L10n.T($"While input is on {receiver}, the Hangul key goes over as Shift+Space, which is how a Mac switches a Korean input source.",
+                       $"입력이 {receiver}에 있는 동안 한/영 키를 Shift+Space로 보냅니다. Mac은 한글 입력 소스를 그 키로 전환합니다.")));
+            rows.Add(Ui.SwitchRow(L10n.T($"Caps Lock switches {receiver}'s input", $"Caps Lock으로 {receiver} 입력 전환"), _m.Settings.InputCapsKey,
+                on => _m.SetInputSourceKeys(_m.Settings.InputHangulKey, on),
+                L10n.T($"While input is on {receiver}, Caps Lock goes over as Shift+Space and capital letters stay off there. Turn it off to keep Caps Lock as it is.",
+                       $"입력이 {receiver}에 있는 동안 Caps Lock을 Shift+Space로 보냅니다(그쪽에서는 대문자 잠금이 안 걸립니다). 끄면 Caps Lock이 그대로 전달됩니다.")));
+            rows.Add(Ui.Row(L10n.T("Hotkey", "단축키"),
+                Ui.Btn(_recordingHotkey ? L10n.T("Press keys…", "키를 누르세요…") : hotkey, () =>
+                {
+                    if (_recordingHotkey) StopRecordingHotkey(); else StartRecordingHotkey();
+                }),
+                L10n.T($"Needs Ctrl, Alt or Windows. Sends input to {receiver} and brings it back, in either mode. Esc cancels.",
+                       $"Ctrl, Alt, Windows 중 하나가 필요합니다. 어느 방식에서든 {receiver}로 넘길 때와 돌아올 때 씁니다. Esc로 취소합니다.")));
+        }
+        var status = _m.InputStatus switch
+        {
+            Afterscreen.Sender.Input.InputStatus.OnReceiver => L10n.T($"Input is on {receiver}", $"입력이 {receiver}에 있습니다"),
+            Afterscreen.Sender.Input.InputStatus.Here => L10n.T($"Input is on {mac}", $"입력이 {mac}에 있습니다"),
+            Afterscreen.Sender.Input.InputStatus.Connecting => L10n.T("Waiting for the input channel", "입력 채널을 기다리는 중입니다"),
+            Afterscreen.Sender.Input.InputStatus.ReceiverRefuses => L10n.T($"{receiver} does not play input", $"{receiver}에서 입력을 받지 않습니다"),
+            _ => null,
+        };
+        if (status is not null && _m.InputMode != Afterscreen.Sender.Input.InputSharingMode.Off)
+            rows.Add(Ui.Text(status, 11, Theme.Sub, wrap: true));
+        return Ui.Card(L10n.T("Keyboard and mouse", "키보드와 마우스"), rows);
+    }
+
+    private bool Settings_InputFullScreenEdge() => _m.Settings.InputFullScreenEdge;
+
+    // ---- the hotkey: the next key chord pressed in this window ----
+
+    private bool _recordingHotkey;
+
+    private void StartRecordingHotkey()
+    {
+        _recordingHotkey = true;
+        _m.SetInputRecording(true); // the current hotkey must not switch input while a new one is recorded
+        Render();
+    }
+
+    private void StopRecordingHotkey()
+    {
+        if (!_recordingHotkey) return;
+        _recordingHotkey = false;
+        _m.SetInputRecording(false);
+        Render();
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint MapVirtualKey(uint code, uint mapType);
+
+    private void OnPreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (!_recordingHotkey) return;
+        e.Handled = true;
+        var key = e.Key == Key.System ? e.SystemKey : e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key;
+        if (key == Key.Escape)
+        {
+            StopRecordingHotkey();
+            return;
+        }
+        // A modifier on its own is only the start of the chord
+        if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin
+            or Key.None or Key.DeadCharProcessed)
+            return;
+        var vk = (uint)KeyInterop.VirtualKeyFromKey(key);
+        // MAPVK_VK_TO_VSC_EX: the scan code with 0xE000 for an extended key
+        var sc = MapVirtualKey(vk, 4);
+        var extended = (sc & 0xFF00) == 0xE000;
+        var usage = Afterscreen.Sender.Input.KeyMap.UsageFor(sc & 0xFF, extended, vk);
+        byte mods = 0;
+        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) mods |= Protocol.InputModifiers.Control;
+        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Alt)) mods |= Protocol.InputModifiers.Alt;
+        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)) mods |= Protocol.InputModifiers.Shift;
+        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Windows)) mods |= Protocol.InputModifiers.Meta;
+        // A key with no usage cannot cross to the other platform; Shift alone would make capital letters switch
+        if (usage == 0 || (mods & ~Protocol.InputModifiers.Shift) == 0) return;
+        _recordingHotkey = false;
+        _m.SetInputRecording(false);
+        _m.SetInputHotkey(new Afterscreen.Sender.Input.InputHotkey(usage, mods));
+        // The card shows the new combination instead of "Press keys…"
+        Render();
     }
 
     /// <summary>Sound: play on the receiver, and this PC's volume (Mac SoundCard). Session only.</summary>

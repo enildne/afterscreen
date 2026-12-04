@@ -128,9 +128,19 @@ public sealed class TrayIcon : IDisposable
             System.Windows.Application.Current.Shutdown();
         });
         _icon = new System.Windows.Forms.NotifyIcon { Icon = _idle, Text = "Afterscreen", Visible = true, ContextMenuStrip = menu };
+        // A menu from a notification icon only closes when the user clicks elsewhere if the app owns the foreground when it opens:
+        // without that every click on the icon left another menu (with its Quit item) on screen
+        _icon.MouseDown += (_, e) =>
+        {
+            if (e.Button == System.Windows.Forms.MouseButtons.Right) FocusForMenu();
+        };
         _icon.MouseUp += (_, e) =>
         {
-            if (e.Button == System.Windows.Forms.MouseButtons.Left) _popover.ToggleFromTray();
+            if (e.Button == System.Windows.Forms.MouseButtons.Left)
+            {
+                menu.Close();
+                _popover.ToggleFromTray();
+            }
         };
         _icon.DoubleClick += (_, _) => ShowWindow();
         _timer.Tick += (_, _) => Update();
@@ -138,6 +148,25 @@ public sealed class TrayIcon : IDisposable
     }
 
     public void ShowWindow() => _popover.ShowWindow();
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr handle);
+
+    /// <summary>The notification icon's own hidden window comes to the front, as a context menu from the icon needs.</summary>
+    private void FocusForMenu()
+    {
+        try
+        {
+            var field = typeof(System.Windows.Forms.NotifyIcon).GetField("window",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            if (field?.GetValue(_icon) is System.Windows.Forms.NativeWindow window && window.Handle != IntPtr.Zero)
+                SetForegroundWindow(window.Handle);
+        }
+        catch
+        {
+            // Without it the menu still opens, as before
+        }
+    }
 
     private void Update()
     {
@@ -151,10 +180,20 @@ public sealed class TrayIcon : IDisposable
         if (streaming)
         {
             var link = FasterLinkPolicy.LinkName(_model.Snapshot?.Link);
-            if (_model.Settings.MenuBarStats && _model.Snapshot?.Stats is { } st)
+            if (_model.InputOnly)
+                text = $"Afterscreen · {link} · " + L10n.T("input only", "입력만 공유");
+            else if (_model.Settings.MenuBarStats && _model.Snapshot?.Stats is { } st)
                 text = $"Afterscreen · {link} · {Math.Round(st.SentFPS)}fps · {Fmt.Rate(st.ThroughputBitsPerSecond)}";
             else
                 text = $"Afterscreen · {link}";
+            // S while this PC has the keyboard and mouse, R while the receiver has them (Mac menu bar letter)
+            var letter = _model.InputStatus switch
+            {
+                Afterscreen.Sender.Input.InputStatus.Here => "S ",
+                Afterscreen.Sender.Input.InputStatus.OnReceiver => "R ",
+                _ => "",
+            };
+            text = letter + text;
         }
         if (text.Length > 63) text = text[..63];
         if (_icon.Text != text) _icon.Text = text;
