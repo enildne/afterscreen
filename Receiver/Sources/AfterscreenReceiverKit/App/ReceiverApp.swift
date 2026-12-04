@@ -119,8 +119,14 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
         if let peak = screen?.panelPeakNits { FileHandle.standardError.write(Data("[receiver] Panel peak \(Int(peak.rounded())) nits\n".utf8)) }
         screen?.onExitRequest = { [weak self] in self?.stopStreaming() }
         input.onActive = { [weak self] on in
-            self?.screen?.inputHere = on
-            self?.updatePointer()
+            guard let self = self else { return }
+            self.screen?.inputHere = on
+            self.updatePointer()
+            // As the sender asked: a notice where input arrives, and the stream in front when input leaves
+            if on, self.input.flags & InputOptionFlags.notice != 0 {
+                self.screen?.showNotice(L10n.t("Input is on \(ComputerName.current)", "입력이 \(ComputerName.current)에 있습니다"))
+            }
+            if !on, self.input.flags & InputOptionFlags.raise != 0 { self.screen?.bringToFront() }
         }
         input.onMode = { [weak self] _ in self?.updatePointer() }
         // Pushed out past the top or bottom edge: the stream, which shows the sender, comes to the front
@@ -147,6 +153,7 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
             self?.settings.hudCollapsed = collapsed
         }
         screen?.onHUDToggle = { [weak self] _ in self?.sendOptions() }
+        screen?.onFullScreenChange = { [weak self] in self?.sendOptions() }
         // Edits here or from the sender; one report per burst
         settings.objectWillChange.debounce(for: .milliseconds(50), scheduler: DispatchQueue.main)
             .sink { [weak self] _ in self?.sendOptions() }
@@ -375,7 +382,8 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
     /// Settings a sender may change, to the current sender
     private func sendOptions() {
         guard let session = session, session.peer != nil else { return }
-        session.send(settings.options(screens: ReceiverDisplay.connected(), hud: screen?.hudShown ?? false, editable: session.trusted))
+        session.send(settings.options(screens: ReceiverDisplay.connected(), hud: screen?.hudShown ?? false, editable: session.trusted,
+                                      fullScreen: screen?.isFullScreen))
     }
 
     /// A trusted sender's edit; window settings open the stream anew

@@ -165,6 +165,10 @@ public final class SenderSettings: ObservableObject {
         static let endPower = "endPower"
         static let inputSharing = "inputSharing"
         static let inputSide = "inputSide"
+        static let inputFullScreenEdge = "inputFullScreenEdge"
+        static let inputNotice = "inputNotice"
+        static let inputRaiseStream = "inputRaiseStream"
+        static let inputFullScreenSide = "inputFullScreenSide"
         static let inputHotkeyUsage = "inputHotkeyUsage"
         static let inputHotkeyModifiers = "inputHotkeyModifiers"
     }
@@ -246,6 +250,27 @@ public final class SenderSettings: ObservableObject {
     @Published public var inputSide: InputSide {
         didSet { defaults.set(Int(inputSide.rawValue), forKey: Key.inputSide) }
     }
+    /// While the receiver's stream is full screen, pushing the right or left edge switches too (any mode but off)
+    @Published public var inputFullScreenEdge: Bool {
+        didSet { defaults.set(inputFullScreenEdge, forKey: Key.inputFullScreenEdge) }
+    }
+    /// A short notice on both Macs' screens as input moves
+    @Published public var inputNotice: Bool {
+        didSet { defaults.set(inputNotice, forKey: Key.inputNotice) }
+    }
+    /// The receiver's stream comes to the front whenever input leaves the receiver
+    @Published public var inputRaiseStream: Bool {
+        didSet { defaults.set(inputRaiseStream, forKey: Key.inputRaiseStream) }
+    }
+    /// `InputOptionFlags` for the receiver
+    public var inputFlags: UInt8 { SenderSettings.inputFlags(notice: inputNotice, raise: inputRaiseStream) }
+    public static func inputFlags(notice: Bool, raise: Bool) -> UInt8 {
+        (notice ? InputOptionFlags.notice : 0) | (raise ? InputOptionFlags.raise : 0)
+    }
+    /// Right or left
+    @Published public var inputFullScreenSide: InputSide {
+        didSet { defaults.set(Int(inputFullScreenSide.rawValue), forKey: Key.inputFullScreenSide) }
+    }
     /// Takes input to the receiver in `.hotkey` mode; brings it back in either
     @Published public var inputHotkey: InputHotkey {
         didSet {
@@ -319,6 +344,10 @@ public final class SenderSettings: ObservableObject {
         endPower = defaults.enumValue(forKey: Key.endPower, default: .keepOn)
         inputSharing = defaults.enumValue(forKey: Key.inputSharing, default: .off)
         inputSide = (defaults.object(forKey: Key.inputSide) as? Int).flatMap { UInt8(exactly: $0) }.flatMap(InputSide.init(rawValue:)) ?? .right
+        inputFullScreenEdge = defaults.bool(forKey: Key.inputFullScreenEdge)
+        inputNotice = defaults.bool(forKey: Key.inputNotice)
+        inputRaiseStream = defaults.bool(forKey: Key.inputRaiseStream)
+        inputFullScreenSide = ((defaults.object(forKey: Key.inputFullScreenSide) as? Int).flatMap { UInt8(exactly: $0) }.flatMap(InputSide.init(rawValue:)) ?? .right).leftOrRight
         if let usage = (defaults.object(forKey: Key.inputHotkeyUsage) as? Int).flatMap({ UInt16(exactly: $0) }), usage != 0,
            let modifiers = (defaults.object(forKey: Key.inputHotkeyModifiers) as? Int).flatMap({ UInt8(exactly: $0) }) {
             inputHotkey = InputHotkey(usage: usage, modifiers: modifiers)

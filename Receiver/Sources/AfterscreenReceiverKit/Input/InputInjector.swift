@@ -100,6 +100,8 @@ final class InputInjector {
         didSet { if requested != oldValue { onMode?(mode) } }
     }
     var onMode: ((UInt8) -> Void)?
+    /// `InputOptionFlags` the sender asked for
+    private(set) var flags: UInt8 = 0
     /// This side gave input back, and why; after `onActive(false)`
     var onGiveBack: ((InputControl.Reason) -> Void)?
     /// The sender's edge for `mode` 1; input arrives at `side.arrival` here, and leaves by it
@@ -159,8 +161,9 @@ final class InputInjector {
             lastHeard = ProcessInfo.processInfo.systemUptime
             // The sender takes silence for a lost link
             if active { sendControl?(.keepalive) }
-        case let .mode(m, side):
+        case let .mode(m, side, flags):
             self.side = side
+            self.flags = flags
             requested = m
         case .leave:
             break
@@ -223,6 +226,7 @@ final class InputInjector {
     func reset() {
         deactivate()
         requested = 0
+        flags = 0
         side = .right
     }
 

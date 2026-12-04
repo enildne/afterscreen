@@ -60,6 +60,30 @@ final class InputRouterTests: XCTestCase {
         XCTAssertEqual(controls, [.enter(y: nil, reason: .hotkey, modifiers: 0)])
     }
 
+    func testHotkeyOnlyNeverSwitchesByTheEdge() {
+        let r = router(.hotkeyOnly)
+        XCTAssertEqual(r.handle(.move(dx: 5, dy: 0), at: CGPoint(x: 999.5, y: 400)), .pass)
+        XCTAssertEqual(r.place, .local)
+        XCTAssertEqual(controls, [])
+        XCTAssertEqual(r.handle(key(0x1D, true, flags: optionDown), at: .zero), .swallow)
+        XCTAssertEqual(r.place, .remote, "the hotkey still goes")
+        XCTAssertEqual(InputSharingMode.hotkeyOnly.wire, 3)
+    }
+
+    func testFullScreenEdgeAddsTheRightOrLeftEdgeOnlyWhenOnAndFullScreen() {
+        func resolve(_ m: InputSharingMode, full: Bool, on: Bool, side: InputSide = .left) -> (InputSharingMode, InputSide) {
+            let r = InputSharingMode.resolve(mode: m, side: .bottom, fullScreen: full, edgeInFullScreen: on, fullScreenSide: side)
+            return (r.mode, r.side)
+        }
+        for m in [InputSharingMode.hotkeyOnly, .hotkey, .edge] {
+            XCTAssertTrue(resolve(m, full: true, on: true) == (.edge, .left), "\(m)")
+            XCTAssertTrue(resolve(m, full: false, on: true) == (m, .bottom), "a window keeps the chosen mode")
+            XCTAssertTrue(resolve(m, full: true, on: false) == (m, .bottom), "the option is off")
+        }
+        XCTAssertTrue(resolve(.off, full: true, on: true) == (.off, .bottom), "off disables everything")
+        XCTAssertTrue(resolve(.hotkey, full: true, on: true, side: .top) == (.edge, .right), "only right or left")
+    }
+
     func testHotkeyIgnoresOtherModifiersAndRepeat() {
         let r = router(.hotkey)
         XCTAssertEqual(r.handle(key(0x1D, true, flags: optionDown | InputModifiers.shift), at: .zero), .pass)
@@ -330,6 +354,24 @@ final class InputRouterTests: XCTestCase {
         XCTAssertEqual(g?.start, 0)
         XCTAssertEqual(g?.length, 1400)
         XCTAssertTrue(g?.isPushing(at: CGPoint(x: 0, y: 1000), dx: -3, dy: 0) ?? false)
+    }
+
+    func testComingBackByAClickOrHotkeyDoesNotGoOutAgainFromTheEdge() {
+        let r = router(.edge)
+        let atEdge = CGPoint(x: 999, y: 200)
+        XCTAssertEqual(r.handle(.move(dx: 5, dy: 0), at: atEdge), .swallow)
+        XCTAssertEqual(r.place, .remote)
+        // A click on the receiver's window, or its hotkey, brings input back with no position
+        r.receive(.leave(y: nil, reason: .click))
+        XCTAssertEqual(r.place, .local)
+        controls = []
+        XCTAssertEqual(r.handle(.move(dx: 1, dy: 0), at: atEdge), .pass, "the pointer still sits at the edge")
+        XCTAssertEqual(r.place, .local)
+        XCTAssertEqual(controls, [])
+        // Moved inward, it is armed again
+        XCTAssertEqual(r.handle(.move(dx: -30, dy: 0), at: CGPoint(x: 960, y: 200)), .pass)
+        XCTAssertEqual(r.handle(.move(dx: 40, dy: 0), at: CGPoint(x: 999, y: 200)), .swallow)
+        XCTAssertEqual(r.place, .remote)
     }
 
     func testStreamedDisplayOwnFreeEdgeIsPreferred() {

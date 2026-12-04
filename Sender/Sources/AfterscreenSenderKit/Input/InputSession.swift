@@ -50,9 +50,10 @@ final class InputSession {
     private(set) var status = InputStatus.off
 
     /// `receiverPlays`: the welcome's `inputInjection`
-    init(mode: InputSharingMode, hotkey: InputHotkey, side: InputSide, receiverPlays: Bool, virtualDisplays: @escaping () -> [CGDirectDisplayID]) {
+    init(mode: InputSharingMode, hotkey: InputHotkey, side: InputSide, flags: UInt8 = 0, receiverPlays: Bool, virtualDisplays: @escaping () -> [CGDirectDisplayID]) {
         self.receiverPlays = receiverPlays
         self.virtualDisplays = virtualDisplays
+        router.flags = flags
         router.hotkey = hotkey
         router.side = side
         router.mode = mode
@@ -114,7 +115,8 @@ final class InputSession {
         capture.stop()
     }
 
-    func update(mode: InputSharingMode, hotkey: InputHotkey, side: InputSide) {
+    func update(mode: InputSharingMode, hotkey: InputHotkey, side: InputSide, flags: UInt8) {
+        router.flags = flags
         router.hotkey = hotkey
         router.side = side
         router.mode = mode

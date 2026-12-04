@@ -670,8 +670,8 @@ private struct InputSharingCard: View {
         Card(title: L10n.t("Keyboard and mouse", "키보드·마우스 공유")) {
             VStack(alignment: .leading, spacing: 8) {
                 Row(label: L10n.t("Switch by", "전환 방식"), value: "",
-                    help: L10n.t("Click + hotkey: the hotkey sends input to \(receiver); click \(receiver)'s stream window, or press the hotkey again, to come back (the window presentation). Adding the screen edge: pushing the pointer off the chosen edge also reaches \(receiver), and pushing off \(receiver)'s opposite edge (the same edge for top and bottom) brings it back",
-                                 "클릭 + 단축키: 단축키를 누르면 \(receiver)로 넘어가고, \(receiver)의 스트림 창을 클릭하거나 단축키를 다시 누르면 돌아옵니다(창 모드). 가장자리를 더하면 고른 쪽 끝으로 밀어서도 \(receiver)로 넘어가고, \(receiver)의 반대쪽 끝(위/아래는 같은 쪽 끝)으로 밀면 돌아옵니다")) {
+                    help: L10n.t("Hotkey only: only the hotkey switches, both ways; clicks and screen edges never do. Click + hotkey: the hotkey sends input to \(receiver); click \(receiver)'s stream window, or press the hotkey again, to come back (the window presentation). Adding the screen edge: pushing the pointer off the chosen edge also reaches \(receiver), and pushing off \(receiver)'s opposite edge (the same edge for top and bottom) brings it back",
+                                 "단축키만: 오직 단축키로만 전환합니다(클릭·가장자리로는 넘어가지 않습니다). 클릭 + 단축키: 단축키를 누르면 \(receiver)로 넘어가고, \(receiver)의 스트림 창을 클릭하거나 단축키를 다시 누르면 돌아옵니다(창 모드). 가장자리를 더하면 고른 쪽 끝으로 밀어서도 \(receiver)로 넘어가고, \(receiver)의 반대쪽 끝(위/아래는 같은 쪽 끝)으로 밀면 돌아옵니다")) {
                     Picker("", selection: $settings.inputSharing) {
                         ForEach(InputSharingMode.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
@@ -692,6 +692,31 @@ private struct InputSharingCard: View {
                         .fixedSize()
                     }
                 }
+                SwitchRow(title: L10n.t("Right/left edge in full screen", "전체 화면일 때 좌/우 가장자리"),
+                          isOn: $settings.inputFullScreenEdge)
+                    .disabled(settings.inputSharing == .off)
+                    .help(L10n.t("While \(receiver)'s stream is full screen, pushing the pointer off the right or left edge also switches input, whatever the mode above (not Off). A window keeps the mode above",
+                                 "\(receiver)의 스트림이 전체 화면일 때는 위 방식과 상관없이(끔 제외) 오른쪽·왼쪽 끝으로 밀어서도 전환합니다. 창 모드는 위 방식 그대로입니다"))
+                if settings.inputFullScreenEdge && settings.inputSharing != .off {
+                    Row(label: L10n.t("Full screen edge", "전체 화면 가장자리"), value: "",
+                        help: L10n.t("The edge of \(mac) that leads to \(receiver) while it is full screen; \(receiver)'s opposite edge brings input back",
+                                     "\(receiver)가 전체 화면일 때 넘어가는 \(mac)의 가장자리입니다. \(receiver)의 반대쪽 끝으로 밀면 돌아옵니다")) {
+                        Picker("", selection: $settings.inputFullScreenSide) {
+                            ForEach([InputSide.right, .left], id: \.self) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                        .fixedSize()
+                    }
+                }
+                SwitchRow(title: L10n.t("Show a notice as input moves", "입력이 넘어갈 때 화면에 표시"), isOn: $settings.inputNotice)
+                    .disabled(settings.inputSharing == .off)
+                    .help(L10n.t("A short notice where input arrives: on \(receiver)'s screen, and on the streamed screen when it comes back to \(mac)",
+                                 "입력이 넘어간 쪽에만 잠깐 표시합니다: \(receiver) 화면, \(mac)로 돌아올 때는 스트리밍 중인 화면"))
+                SwitchRow(title: L10n.t("Bring the stream to the front on return", "돌아올 때 스트림 창 앞으로"), isOn: $settings.inputRaiseStream)
+                    .disabled(settings.inputSharing == .off)
+                    .help(L10n.t("Whenever input leaves \(receiver), its stream window comes to the front, over other windows",
+                                 "입력이 \(receiver)에서 나갈 때마다 스트림 창을 다른 창들 위로 올립니다"))
                 if settings.inputSharing != .off {
                     Row(label: L10n.t("Hotkey", "단축키"), value: "",
                         help: L10n.t("Needs Control, Option or Command. Sends input to \(receiver) and brings it back, in either mode. Esc cancels",
