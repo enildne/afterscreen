@@ -110,6 +110,15 @@ final class InputWireTests: XCTestCase {
         XCTAssertNil(try JSONWire.decode(Welcome.self, from: Data(old.utf8)).inputInjection)
     }
 
+    func testStreamPauseIsOptionalAndStreamStopHasItsNumber() throws {
+        let old = #"{"protocolVersion":11,"name":"a","modelID":"b","marketingName":"c","osVersion":"d","gpuNames":[],"panelPixels":{"width":1,"height":1},"panelPoints":{"width":1,"height":1},"hevcDecode":true,"h264Decode":true,"bc7":true,"hevcMain10Decode":false,"audioPlayback":false,"channelToken":0}"#
+        var welcome = try JSONWire.decode(Welcome.self, from: Data(old.utf8))
+        XCTAssertNil(welcome.streamPause, "an older receiver keeps the stream")
+        welcome.streamPause = true
+        XCTAssertEqual(try JSONWire.decode(Welcome.self, from: JSONWire.encode(welcome)).streamPause, true)
+        XCTAssertEqual(MessageType.streamStop.rawValue, 0x2C)
+    }
+
     func testJapaneseAndPCKeysAreMapped() {
         // Apple JIS keyboard: Eisu is LANG2, Kana is LANG1; Ro, Yen and keypad comma are International 1, 3 and the comma
         XCTAssertEqual(MacKeyMap.usage(forKeyCode: 102), 0x91)

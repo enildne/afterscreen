@@ -40,7 +40,7 @@ enum StatusTitle {
 
     /// S while this Mac has the keyboard and mouse, R while the receiver has them; nil when not sharing
     static func input(_ s: SenderSnapshot) -> String? {
-        guard s.isStreaming else { return nil }
+        guard s.isStreaming || s.inputOnly else { return nil }
         switch s.inputStatus {
         case .here: return "S"
         case .onReceiver: return "R"
@@ -669,6 +669,13 @@ private struct InputSharingCard: View {
         let receiver = model.receiverName, mac = model.macName
         Card(title: L10n.t("Keyboard and mouse", "키보드·마우스 공유")) {
             VStack(alignment: .leading, spacing: 8) {
+                if model.snapshot.peer?.streamPause == true, model.snapshot.peer?.inputInjection == true, model.snapshot.isStreaming || model.snapshot.inputOnly {
+                    SwitchRow(title: L10n.t("Show \(receiver)'s screen", "\(receiver) 화면 스트림"),
+                              isOn: Binding(get: { !model.snapshot.inputOnly }, set: { model.setStream($0) }))
+                        .disabled(settings.inputSharing == .off && model.snapshot.isStreaming)
+                        .help(L10n.t("Off: the picture stops and only the keyboard and mouse stay shared with \(receiver), until you turn it on again. Connecting always starts with the picture",
+                                     "끄면 화면 스트림만 멈추고 \(receiver)와 키보드·마우스 공유만 남습니다. 다시 켜면 화면이 돌아옵니다. 연결할 때는 항상 화면부터 시작합니다"))
+                }
                 Row(label: L10n.t("Switch by", "전환 방식"), value: "",
                     help: L10n.t("Hotkey only: only the hotkey switches, both ways; clicks and screen edges never do. Click + hotkey: the hotkey sends input to \(receiver); click \(receiver)'s stream window, or press the hotkey again, to come back (the window presentation). Adding the screen edge: pushing the pointer off the chosen edge also reaches \(receiver), and pushing off \(receiver)'s opposite edge (the same edge for top and bottom) brings it back",
                                  "단축키만: 오직 단축키로만 전환합니다(클릭·가장자리로는 넘어가지 않습니다). 클릭 + 단축키: 단축키를 누르면 \(receiver)로 넘어가고, \(receiver)의 스트림 창을 클릭하거나 단축키를 다시 누르면 돌아옵니다(창 모드). 가장자리를 더하면 고른 쪽 끝으로 밀어서도 \(receiver)로 넘어가고, \(receiver)의 반대쪽 끝(위/아래는 같은 쪽 끝)으로 밀면 돌아옵니다")) {
@@ -742,7 +749,7 @@ private struct InputSharingCard: View {
                 Button(L10n.t("Open System Settings", "시스템 설정 열기")) { InputPermissions.openSettings() }
             }
             .controlSize(.small)
-        } else if !model.snapshot.isStreaming {
+        } else if !model.snapshot.isStreaming && !model.snapshot.inputOnly {
             note(L10n.t("Applies once \(receiver) is connected", "\(receiver)에 연결하면 적용됩니다"))
         } else {
             switch model.snapshot.inputStatus {
@@ -1284,8 +1291,16 @@ struct PopoverView: View {
             HStack {
                 Text(s.peer?.marketingName ?? model.activeReceiver ?? L10n.t("Receiver", "수신기")).font(.headline)
                 Spacer()
-                Text(s.isStreaming ? "● " + L10n.t("Streaming", "스트리밍 중") : s.state).font(.system(size: 11))
-                    .foregroundStyle(s.isStreaming ? .green : .secondary)
+                if model.canPauseStream {
+                    Button(s.inputOnly ? L10n.t("Show the stream", "화면 스트림 켜기") : L10n.t("Share input only", "입력만 공유")) {
+                        model.setStream(s.inputOnly)
+                    }
+                    .controlSize(.small)
+                    .help(s.inputOnly ? L10n.t("Show \(receiver)'s screen again", "\(receiver) 화면 스트림을 다시 켭니다")
+                                      : L10n.t("Stop the picture and keep sharing only the keyboard and mouse", "화면 스트림만 끄고 키보드·마우스 공유만 남깁니다"))
+                }
+                Text(s.isStreaming ? "● " + L10n.t("Streaming", "스트리밍 중") : s.inputOnly ? "● " + L10n.t("Input only", "입력만 공유 중") : s.state).font(.system(size: 11))
+                    .foregroundStyle(s.isStreaming ? .green : s.inputOnly ? .blue : .secondary)
             }
             if let name = model.pairingWith { PairingCard(feed: feed, receiver: name).id(model.pairingAttempt) }
             SoundCard(feed: feed)
