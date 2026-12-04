@@ -6,6 +6,8 @@ pub mod byteio;
 pub mod cable_score;
 pub mod framing;
 pub mod handover;
+pub mod input;
+pub mod input_auth;
 pub mod messages;
 pub mod pairing;
 pub mod receiver_messages;
