@@ -29,6 +29,14 @@ public enum MessageType : byte
     PowerOff = 0x27,
     ReceiverOptions = 0x28,
     SetReceiverOptions = 0x29,
+    /// <summary>Sender's keyboard or mouse event, played on the receiver (cursor channel only, signed).</summary>
+    InputEvent = 0x2A,
+    /// <summary>Where input is: enter, leave, release, keepalive, mode, position (both ways, signed).</summary>
+    InputControl = 0x2B,
+    /// <summary>Sender to receiver: the picture stops, the connection and the input stay.</summary>
+    StreamStop = 0x2C,
+    /// <summary>Receiver to sender (main connection): payload u8, 0 input only, 1 show the picture.</summary>
+    StreamRequest = 0x2D,
     Probe = 0x30,
     ProbeResult = 0x31,
     Ping = 0x40,

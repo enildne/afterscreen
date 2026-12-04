@@ -274,6 +274,69 @@ static async Task<int> RunStream(string[] args)
             Console.WriteLine($"[{s.Phase}] {s.State}");
             try { Console.Out.Flush(); } catch { /* ignore */ }
         };
+        // Dev: AFTERSCREEN_REPAIR=1 asks the receiver to pair with a code again (a receiver plays input only for a paired sender or a cable)
+        if (Environment.GetEnvironmentVariable("AFTERSCREEN_REPAIR") == "1" && peerDeviceId is { Length: > 0 })
+            SenderSession.Disown(peerDeviceId);
+        // Dev: AFTERSCREEN_INPUT=hotkeyOnly|hotkey|edge shares this PC's keyboard and mouse with the receiver;
+        // AFTERSCREEN_INPUT_SIDE=right|left|top|bottom is the edge for edge mode
+        var inputMode = Environment.GetEnvironmentVariable("AFTERSCREEN_INPUT")?.ToLowerInvariant() switch
+        {
+            "hotkeyonly" => Afterscreen.Sender.Input.InputSharingMode.HotkeyOnly,
+            "hotkey" => Afterscreen.Sender.Input.InputSharingMode.Hotkey,
+            "edge" => Afterscreen.Sender.Input.InputSharingMode.Edge,
+            _ => Afterscreen.Sender.Input.InputSharingMode.Off,
+        };
+        if (inputMode != Afterscreen.Sender.Input.InputSharingMode.Off)
+        {
+            var inputSide = Environment.GetEnvironmentVariable("AFTERSCREEN_INPUT_SIDE")?.ToLowerInvariant() switch
+            {
+                "left" => Afterscreen.Protocol.InputSide.Left,
+                "top" => Afterscreen.Protocol.InputSide.Top,
+                "bottom" => Afterscreen.Protocol.InputSide.Bottom,
+                _ => Afterscreen.Protocol.InputSide.Right,
+            };
+            session.SetInputFlags((byte)(Afterscreen.Protocol.InputOptionFlags.Notice));
+            session.SetInput(inputMode, Afterscreen.Sender.Input.InputHotkey.Standard, inputSide);
+        }
+        // Dev: AFTERSCREEN_INPUT_PROBE=1 with AFTERSCREEN_INPUT set: once the input channel is up, takes input to the receiver for a
+        // few seconds without sending any real input, and prints whether the receiver answered the signed keepalives
+        if (Environment.GetEnvironmentVariable("AFTERSCREEN_INPUT_PROBE") == "1")
+        {
+            _ = Task.Run(async () =>
+            {
+                for (var i = 0; i < 300 && session.InputStatus != Afterscreen.Sender.Input.InputStatus.Here; i++)
+                    await Task.Delay(100).ConfigureAwait(false);
+                if (session.InputSelfCheckAsync() is { } check)
+                    Console.WriteLine("[input-probe] " + await check.ConfigureAwait(false));
+                else
+                    Console.WriteLine("[input-probe] no session");
+            });
+        }
+        // Dev: AFTERSCREEN_INPUT_ONLY_TEST=1 stops the picture a few seconds into the stream (input only), proves the input
+        // still works, then brings the picture back and reports whether it came back
+        if (Environment.GetEnvironmentVariable("AFTERSCREEN_INPUT_ONLY_TEST") == "1")
+        {
+            _ = Task.Run(async () =>
+            {
+                for (var i = 0; i < 400 && !(session.Snapshot.Phase == SessionPhase.Streaming && session.Snapshot.Config is not null
+                                             && session.InputStatus == Afterscreen.Sender.Input.InputStatus.Here); i++)
+                    await Task.Delay(100).ConfigureAwait(false);
+                await Task.Delay(5000).ConfigureAwait(false);
+                Console.WriteLine($"[input-only-test] receiver takes it: streamPause={session.Snapshot.Peer?.StreamPause} can={session.CanPauseStream}");
+                session.PauseStream();
+                await Task.Delay(2000).ConfigureAwait(false);
+                Console.WriteLine($"[input-only-test] paused: inputOnly={session.Snapshot.InputOnly} phase={session.Snapshot.Phase} config={(session.Snapshot.Config is null ? "none" : "kept")} input={session.InputStatus}");
+                if (session.InputSelfCheckAsync() is { } check)
+                    Console.WriteLine("[input-only-test] input while the picture is off: " + await check.ConfigureAwait(false));
+                var framesBefore = session.Snapshot.FramesSent;
+                Console.WriteLine("[input-only-test] resuming");
+                session.ResumeStream();
+                for (var i = 0; i < 300 && !(session.Snapshot.Phase == SessionPhase.Streaming && session.Snapshot.Config is not null
+                                             && session.Snapshot.FramesSent > framesBefore + 5); i++)
+                    await Task.Delay(100).ConfigureAwait(false);
+                Console.WriteLine($"[input-only-test] after resume: phase={session.Snapshot.Phase} inputOnly={session.Snapshot.InputOnly} config={(session.Snapshot.Config is null ? "none" : "sent")} frames {framesBefore} -> {session.Snapshot.FramesSent} input={session.InputStatus}");
+            });
+        }
         using var runCts = new CancellationTokenSource();
         // Dev: AFTERSCREEN_SECONDS=N ends the stream after N seconds of Streaming.
         // Do not cancel while Pairing — the user may need as long as they want to type the code

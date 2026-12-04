@@ -643,6 +643,137 @@ public sealed class AppModel
     /// <summary>Mac changeReceiver: edits the connected receiver's own settings.</summary>
     public void ChangeReceiver(ReceiverOptionsChange change) => _session?.SetReceiverOptions(change);
 
+    // ---- keyboard and mouse sharing (Mac "Keyboard and mouse") ----
+
+    public Afterscreen.Sender.Input.InputSharingMode InputMode =>
+        Settings.InputSharing switch
+        {
+            "hotkeyOnly" => Afterscreen.Sender.Input.InputSharingMode.HotkeyOnly,
+            "hotkey" => Afterscreen.Sender.Input.InputSharingMode.Hotkey,
+            "edge" => Afterscreen.Sender.Input.InputSharingMode.Edge,
+            _ => Afterscreen.Sender.Input.InputSharingMode.Off,
+        };
+
+    public Protocol.InputSide InputSide =>
+        Enum.IsDefined(typeof(Protocol.InputSide), (byte)Math.Clamp(Settings.InputSide, 0, 255)) ? (Protocol.InputSide)Settings.InputSide : Protocol.InputSide.Right;
+
+    public Protocol.InputSide InputFullScreenSide =>
+        Enum.IsDefined(typeof(Protocol.InputSide), (byte)Math.Clamp(Settings.InputFullScreenSide, 0, 255))
+            ? (Protocol.InputSide)Settings.InputFullScreenSide : Protocol.InputSide.Right;
+
+    public Afterscreen.Sender.Input.InputHotkey InputHotkey =>
+        Settings.InputHotkeyUsage is > 0 and <= ushort.MaxValue
+            ? new Afterscreen.Sender.Input.InputHotkey((ushort)Settings.InputHotkeyUsage, (byte)(Settings.InputHotkeyModifiers & 0xFF))
+            : Afterscreen.Sender.Input.InputHotkey.Standard;
+
+    public byte InputFlags =>
+        (byte)((Settings.InputNotice ? Protocol.InputOptionFlags.Notice : 0) | (Settings.InputRaiseStream ? Protocol.InputOptionFlags.Raise : 0));
+
+    /// <summary>Why input sharing is not running, or null before a session.</summary>
+    public Afterscreen.Sender.Input.InputStatus? InputStatus => _session?.InputStatus;
+
+    private void ApplyInputToSession(SenderSession? session)
+    {
+        if (session is null) return;
+        session.SetInputScroll(Settings.InputReverseWheel, Settings.InputReverseHWheel);
+        session.SetInputSourceKeys(Settings.InputHangulKey, Settings.InputCapsKey);
+        session.SetInputFlags(InputFlags);
+        session.SetInputFullScreenEdge(Settings.InputFullScreenEdge, InputFullScreenSide);
+        session.SetInput(InputMode, InputHotkey, InputSide);
+    }
+
+    /// <summary>The picture is off and only the keyboard and mouse stay shared (Mac "Share input only").</summary>
+    public bool InputOnly => Snapshot?.InputOnly == true;
+
+    /// <summary>The receiver takes StreamStop and plays input, and there is a stream to stop or bring back.</summary>
+    public bool CanPauseStream =>
+        Snapshot?.Peer is { StreamPause: true, InputInjection: true } && (_session?.CanPauseStream == true || InputOnly);
+
+    /// <summary>Mac setStream: false stops the picture (input only), true brings it back.</summary>
+    public void SetStream(bool on)
+    {
+        if (on) _session?.ResumeStream();
+        else _session?.PauseStream();
+        Changed?.Invoke();
+    }
+
+    /// <summary>The hotkey is being recorded: no event may switch input meanwhile.</summary>
+    public void SetInputRecording(bool on) => _session?.SetInputSuspended(on);
+
+    public void SetInputHotkey(Afterscreen.Sender.Input.InputHotkey hotkey)
+    {
+        Settings.InputHotkeyUsage = hotkey.Usage;
+        Settings.InputHotkeyModifiers = hotkey.Modifiers;
+        Settings.Save();
+        ApplyInputToSession(_session);
+        Changed?.Invoke();
+    }
+
+    public void SetInputMode(Afterscreen.Sender.Input.InputSharingMode mode)
+    {
+        Settings.InputSharing = mode switch
+        {
+            Afterscreen.Sender.Input.InputSharingMode.HotkeyOnly => "hotkeyOnly",
+            Afterscreen.Sender.Input.InputSharingMode.Hotkey => "hotkey",
+            Afterscreen.Sender.Input.InputSharingMode.Edge => "edge",
+            _ => "off",
+        };
+        Settings.Save();
+        ApplyInputToSession(_session);
+        Changed?.Invoke();
+    }
+
+    public void SetInputSide(Protocol.InputSide side)
+    {
+        Settings.InputSide = (int)side;
+        Settings.Save();
+        ApplyInputToSession(_session);
+        Changed?.Invoke();
+    }
+
+    public void SetInputFullScreenEdge(bool on, Protocol.InputSide? side = null)
+    {
+        Settings.InputFullScreenEdge = on;
+        if (side is { } s) Settings.InputFullScreenSide = (int)s;
+        Settings.Save();
+        ApplyInputToSession(_session);
+        Changed?.Invoke();
+    }
+
+    public void SetInputNotice(bool on)
+    {
+        Settings.InputNotice = on;
+        Settings.Save();
+        ApplyInputToSession(_session);
+        Changed?.Invoke();
+    }
+
+    public void SetInputSourceKeys(bool hangulKey, bool capsLock)
+    {
+        Settings.InputHangulKey = hangulKey;
+        Settings.InputCapsKey = capsLock;
+        Settings.Save();
+        ApplyInputToSession(_session);
+        Changed?.Invoke();
+    }
+
+    public void SetInputReverseWheel(bool vertical, bool horizontal)
+    {
+        Settings.InputReverseWheel = vertical;
+        Settings.InputReverseHWheel = horizontal;
+        Settings.Save();
+        ApplyInputToSession(_session);
+        Changed?.Invoke();
+    }
+
+    public void SetInputRaiseStream(bool on)
+    {
+        Settings.InputRaiseStream = on;
+        Settings.Save();
+        ApplyInputToSession(_session);
+        Changed?.Invoke();
+    }
+
     /// <summary>Mac "Play on receiver": session only (idle has no receiver to play on), so it is not stored.</summary>
     public bool Sound { get; private set; }
 
@@ -832,6 +963,23 @@ public sealed class AppModel
                     },
                 };
                 _session = session;
+                ApplyInputToSession(session);
+                var lastInput = Afterscreen.Sender.Input.InputStatus.Off;
+                session.OnInputStatus += status =>
+                {
+                    // Input back on this PC: a short notice on the streamed screen (the receiver shows it), when asked for
+                    if (lastInput == Afterscreen.Sender.Input.InputStatus.OnReceiver && status == Afterscreen.Sender.Input.InputStatus.Here
+                        && Settings.InputNotice)
+                    {
+                        var name = Environment.MachineName;
+                        var rect = session.StreamedMonitor();
+                        var disp = System.Windows.Application.Current?.Dispatcher;
+                        void Show() => InputNotice.Show(L10n.T($"Input is on {name}", $"입력이 {name}에 있습니다"), rect);
+                        if (disp is not null) disp.BeginInvoke(new Action(Show)); else Show();
+                    }
+                    lastInput = status;
+                    Changed?.Invoke();
+                };
                 session.OnUpdate += s =>
                 {
                     var becameStreaming = s.Phase == SessionPhase.Streaming
