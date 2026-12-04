@@ -60,7 +60,8 @@ fn is_priority(t: MessageType) -> bool {
     use MessageType::*;
     // CursorChannel opens a connection whose later messages are all priority: it must stay ahead of
     // them in the same queue, or the receiver sees another message first and refuses the channel.
-    matches!(t, Audio | Volume | Ping | CursorPos | CursorImage | CursorChannel)
+    // Input is never dropped: a lost key-up would leave a key held on the receiver
+    matches!(t, Audio | Volume | Ping | CursorPos | CursorImage | CursorChannel | InputEvent | InputControl)
 }
 fn is_droppable(t: MessageType) -> bool {
     use MessageType::*;

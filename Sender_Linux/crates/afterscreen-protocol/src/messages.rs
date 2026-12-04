@@ -150,9 +150,15 @@ pub struct Welcome {
     pub handover_token: Option<Vec<u8>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_version: Option<String>,
+    /// The receiver plays keyboard and mouse input from a sender (allowed in its settings, with its permission).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_injection: Option<bool>,
 }
 
 impl Welcome {
+    /// Whether this receiver offers to play input; older receivers, and receivers where it is off, do not.
+    pub fn plays_input(&self) -> bool { self.input_injection == Some(true) }
+
     pub fn frame_rate(&self) -> f64 { self.refresh_hz.unwrap_or(60.0).clamp(24.0, 240.0) }
 }
 

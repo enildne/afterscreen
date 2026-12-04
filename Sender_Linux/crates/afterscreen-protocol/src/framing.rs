@@ -43,6 +43,14 @@ pub enum MessageType {
     PowerOff = 0x27,
     ReceiverOptions = 0x28,
     SetReceiverOptions = 0x29,
+    /// Keyboard and mouse events, sender to receiver, on the cursor channel (signed, see `input_auth`).
+    InputEvent = 0x2A,
+    /// Where input is: enter, leave, release, keepalive, mode, position (both ways, signed).
+    InputControl = 0x2B,
+    /// Sender to receiver: the picture stops, the connection and the input stay.
+    StreamStop = 0x2C,
+    /// Receiver to sender (main connection): payload u8, 0 input only, 1 show the picture.
+    StreamRequest = 0x2D,
     Probe = 0x30,
     ProbeResult = 0x31,
     Ping = 0x40,
@@ -64,6 +72,7 @@ impl MessageType {
             0x12 => VideoFrame, 0x20 => CursorPos, 0x21 => CursorImage, 0x22 => Brightness,
             0x23 => CursorChannel, 0x24 => Audio, 0x25 => Volume, 0x26 => Deband,
             0x27 => PowerOff, 0x28 => ReceiverOptions, 0x29 => SetReceiverOptions,
+            0x2A => InputEvent, 0x2B => InputControl, 0x2C => StreamStop, 0x2D => StreamRequest,
             0x30 => Probe, 0x31 => ProbeResult, 0x40 => Ping, 0x41 => Pong, 0x50 => Stats,
             0x51 => SenderStats, 0x60 => KeyRequest, 0x7F => Bye,
             _ => return None,
