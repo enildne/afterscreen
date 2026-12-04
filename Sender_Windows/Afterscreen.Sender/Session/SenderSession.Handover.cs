@@ -321,6 +321,7 @@ public sealed partial class SenderSession
                 _conn = c;
                 _host = host;
                 _linkKind = h.Kind;
+                Encode.EncodeServices.NoteLink(h.Kind);
                 Snapshot.Link = h.Kind;
                 Snapshot.MissingLink = null;
                 RefreshRouteInterface(host, h.Kind);

@@ -71,7 +71,8 @@ public static class EncoderCapacity
     {
         // Include adapter: Intel QSV vs NVENC numbers must not share a cache entry after PreferForCapture.
         var gpu = adapter is null ? "na" : $"{adapter.VendorId:X4}:{adapter.DeviceId:X4}";
-        var key = $"{gpu}-{codec}{(tenBit ? "10" : "8")}-{size.Width}x{size.Height}";
+        // "-v2": results saved before the benchmark stopped sleeping a whole timer tick per wait read about half the real rate.
+        var key = $"{gpu}-{codec}{(tenBit ? "10" : "8")}-{size.Width}x{size.Height}-v2";
         var now = Environment.TickCount64;
         EnsureDiskLoaded();
         lock (Lock)

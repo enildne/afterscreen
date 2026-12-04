@@ -48,6 +48,16 @@ public sealed class MfH264Encoder : IVideoEncoder
     private bool _inputInFlight;
     private long _inFlightSinceMs;
     private bool _proving;
+    // Capacity benchmark only: Thread.Sleep(1) lasts a whole timer tick (~15.6 ms) in this process, which capped the
+    // measured rate near 60-64 fps for small sizes and about half of the real rate for large ones. The benchmark
+    // spins instead (it runs about a second, once per size); the streaming path keeps sleeping.
+    private bool _spinWaits;
+
+    private void WaitBriefly()
+    {
+        if (_spinWaits) Thread.SpinWait(50);
+        else Thread.Sleep(1);
+    }
 
     public string BackendName { get; }
     public bool IsHardware { get; }
@@ -71,21 +81,26 @@ public sealed class MfH264Encoder : IVideoEncoder
         var submitted = 0;
         var deadline = Environment.TickCount64 + 15_000;
         _proving = false;
-        while (outputs < warmup + frames && Environment.TickCount64 < deadline)
+        _spinWaits = true;
+        try
         {
-            EncodedVideoFrame? f;
-            if (_inputInFlight)
-                f = PollOutput(20);
-            else
+            while (outputs < warmup + frames && Environment.TickCount64 < deadline)
             {
-                Buffer.BlockCopy(phases[submitted % 3], 0, _nv12, 0, _nv12.Length);
-                f = EncodeCore(null, _width, _height, null, null, forceKeyframe: submitted == 0, skipConvert: true);
-                submitted++;
+                EncodedVideoFrame? f;
+                if (_inputInFlight)
+                    f = PollOutput(20);
+                else
+                {
+                    Buffer.BlockCopy(phases[submitted % 3], 0, _nv12, 0, _nv12.Length);
+                    f = EncodeCore(null, _width, _height, null, null, forceKeyframe: submitted == 0, skipConvert: true);
+                    submitted++;
+                }
+                if (f is null) continue;
+                outputs++;
+                if (outputs == warmup) started = System.Diagnostics.Stopwatch.GetTimestamp();
             }
-            if (f is null) continue;
-            outputs++;
-            if (outputs == warmup) started = System.Diagnostics.Stopwatch.GetTimestamp();
         }
+        finally { _spinWaits = false; }
         if (outputs < warmup + frames || started == 0) return 0;
         return frames / System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds;
     }
@@ -943,7 +958,7 @@ public sealed class MfH264Encoder : IVideoEncoder
                 }
                 else
                 {
-                    Thread.Sleep(1);
+                    WaitBriefly();
                 }
                 continue;
             }
@@ -1014,7 +1029,7 @@ public sealed class MfH264Encoder : IVideoEncoder
             if (ev is null)
             {
                 if (budgetMs <= 0) break;
-                Thread.Sleep(1);
+                WaitBriefly();
                 continue;
             }
             using (ev)
@@ -1328,6 +1343,8 @@ public sealed class MfH264Encoder : IVideoEncoder
                     }
                     ConfigureNv12(transform, w, h, bitrate, fps, codec, tenBit);
                     CodecApi.ApplyLowLatency(transform, bitrate);
+                    if (name.Contains("Intel", StringComparison.OrdinalIgnoreCase))
+                        CodecApi.ApplyIntelQuality(transform);
                     transform.ProcessMessage(TMessageType.MessageNotifyBeginStreaming, UIntPtr.Zero);
                     transform.ProcessMessage(TMessageType.MessageNotifyStartOfStream, UIntPtr.Zero);
                     label = name;
