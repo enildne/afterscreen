@@ -179,6 +179,8 @@ public final class ReceiverSession {
     }
     private let configLock = NSLock()
     private var currentConfig: StreamConfig?
+    /// Session queue: the sender stopped the picture; late frames are dropped
+    private var streamPaused = false
     /// Read on main by the HUD; written on session queue
     public var telemetry: HUDTelemetry {
         telemetryLock.lock(); defer { telemetryLock.unlock() }
@@ -504,9 +506,23 @@ public final class ReceiverSession {
             configLock.lock()
             currentConfig = config
             configLock.unlock()
+            streamPaused = false
             // Ordered ahead of every later decode-queue job (video parameters, tiles)
             decodeQueue.async { [weak self] in self?.display?.prepare(config: config) }
             DispatchQueue.main.async { [weak self] in self?.display?.begin(config: config) }
+        case .streamStop:
+            // The sender's picture ends; the connection and the input go on
+            guard currentPeer != nil, config != nil, !(config?.test ?? false) else { return }
+            streamPaused = true
+            configLock.lock()
+            currentConfig = nil
+            configLock.unlock()
+            waiting = false
+            decodeQueue.async { [display] in display?.releaseDecodeResources() }
+            DispatchQueue.main.async { [weak self] in self?.display?.end(reason: "stream stopped", relink: false) }
+        case .tileFrame where streamPaused, .videoParams where streamPaused, .videoFrame where streamPaused:
+            // Frames sent just before the stop; the slot the reader took goes back
+            if m.type != .videoParams { frameSlots.signal() }
         case .tileFrame:
             frameStarted()
             guard let config = config else {
@@ -611,7 +627,7 @@ public final class ReceiverSession {
         case .switchover:
             switchOver()
         case .welcome, .probeResult, .pong, .stats, .keyRequest, .cursorChannel, .authOK, .paired, .pairWrong,
-             .handover, .handoverChallenge, .handoverProof, .handoverOK, .receiverOptions, .inputEvent, .inputControl:
+             .handover, .handoverChallenge, .handoverProof, .handoverOK, .receiverOptions, .inputEvent, .inputControl, .streamRequest:
             break
         }
     }
@@ -886,6 +902,14 @@ public final class ReceiverSession {
     }
 
     /// Any queue: current settings, to a sender that reads them
+    /// Asks the sender to stop the picture (input only) or to show it again
+    public func requestStream(_ on: Bool) {
+        queue.async { [self] in
+            guard !ended, currentPeer != nil else { return }
+            connection.send(Message(type: .streamRequest, payload: Data([on ? 1 : 0])))
+        }
+    }
+
     public func send(_ options: ReceiverOptions) {
         queue.async { [self] in
             guard readsOptions, !ended, suspended == nil else { return }

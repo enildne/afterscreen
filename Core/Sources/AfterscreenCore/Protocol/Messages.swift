@@ -145,6 +145,9 @@ public struct Welcome: Codable, Equatable {
     /// Plays the sender's keyboard and mouse here: allowed and permitted
     /// Absent from older receivers: the sender shares no input with them
     public var inputInjection: Bool?
+    /// Takes `streamStop`: the stream ends and the session goes on as input only
+    /// Absent from older receivers: the sender keeps the stream
+    public var streamPause: Bool?
 
     public init(protocolVersion: Int, name: String, modelID: String, marketingName: String, osVersion: String,
                 gpuNames: [String], panelPixels: PixelSize, panelPoints: PixelSize,

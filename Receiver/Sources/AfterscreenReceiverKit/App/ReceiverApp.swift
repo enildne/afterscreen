@@ -123,7 +123,8 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
             self.screen?.inputHere = on
             self.updatePointer()
             // As the sender asked: a notice where input arrives, and the stream in front when input leaves
-            if on, self.input.flags & InputOptionFlags.notice != 0 {
+            // Input only has no stream to show it on
+            if on, self.input.flags & InputOptionFlags.notice != 0, self.screen?.pictureScreenRect != nil {
                 self.screen?.showNotice(L10n.t("Input is on \(ComputerName.current)", "입력이 \(ComputerName.current)에 있습니다"))
             }
             if !on, self.input.flags & InputOptionFlags.raise != 0 { self.screen?.bringToFront() }
@@ -141,6 +142,7 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
             guard let self = self, self.input.mode == 2 || (self.input.mode == 1 && self.settings.presentation == .window) else { return }
             self.input.returnToSender(reason: .click)
         }
+        screen?.onInputOnly = { [weak self] in self?.session?.requestStream(false) }
         screen?.onReturnInput = { [weak self] in self?.input.returnToSender(reason: .menu) }
         screen?.onSettingsRequest = { [weak self] in self?.openSettings(overStream: true) }
         screen?.onRelinkTimeout = { [weak self] in
@@ -217,6 +219,7 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
             hardware.panelPoints = HardwareInfo.points(forPanel: o.pixels, scale: o.scale ?? HardwareInfo.backingScale(id))
         }
         hardware.inputInjection = settings.allowInput && InputPlayPermission.granted
+        hardware.streamPause = true
         return hardware
     }
 
@@ -445,6 +448,15 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
             back.target = self
             menu.addItem(back)
         }
+        if let session = session, session.peer != nil {
+            // The sender decides: one that does not know the request leaves things as they are
+            let streaming = session.config != nil
+            let only = NSMenuItem(title: streaming ? L10n.t("Share Input Only (stop the picture)", "입력만 공유 (화면 스트림 끄기)")
+                                                   : L10n.t("Show the Stream Again", "화면 스트림 다시 켜기"),
+                                  action: #selector(toggleStream), keyEquivalent: "")
+            only.target = self
+            menu.addItem(only)
+        }
         if session != nil {
             let stop = NSMenuItem(title: L10n.t("Stop Streaming", "스트리밍 중지"), action: #selector(stopStreaming), keyEquivalent: "")
             stop.target = self
@@ -454,6 +466,11 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
         prefs.target = self
         menu.addItem(prefs)
         menu.addItem(NSMenuItem(title: L10n.t("Quit Afterscreen Receiver", "Afterscreen Receiver 종료"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+    }
+
+    @objc private func toggleStream() {
+        guard let session = session else { return }
+        session.requestStream(session.config == nil)
     }
 
     @objc private func returnInput() {

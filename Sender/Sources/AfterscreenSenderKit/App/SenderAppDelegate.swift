@@ -119,6 +119,7 @@ public final class SenderAppDelegate: NSObject, NSApplicationDelegate, NSPopover
         statusItem.button?.title = model.statusTitle
         statusItem.button?.target = self
         statusItem.button?.action = #selector(toggle)
+        statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         popover.behavior = .transient
         popover.delegate = self
         focusKeeper.isShown = { [weak self] in self?.popover.isShown ?? false }
@@ -167,11 +168,26 @@ public final class SenderAppDelegate: NSObject, NSApplicationDelegate, NSPopover
     }()
 
     @objc private func toggle() {
+        // Right click: the quick menu, when there is something to switch
+        if NSApp.currentEvent?.type == .rightMouseUp, model.canPauseStream, let button = statusItem.button {
+            let only = model.snapshot.inputOnly
+            let menu = NSMenu()
+            let item = NSMenuItem(title: only ? L10n.t("Show the Stream Again", "화면 스트림 다시 켜기") : L10n.t("Share Input Only (stop the picture)", "입력만 공유 (화면 스트림 끄기)"),
+                                  action: #selector(switchStream), keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 4), in: button)
+            return
+        }
         if popover.isShown {
             popover.performClose(nil)
         } else {
             showPopover()
         }
+    }
+
+    @objc private func switchStream() {
+        model.setStream(model.snapshot.inputOnly)
     }
 
     private func showPopover() {

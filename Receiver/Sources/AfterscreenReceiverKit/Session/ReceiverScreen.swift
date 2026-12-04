@@ -37,6 +37,10 @@ public final class ReceiverScreen: StreamDisplay {
     /// Main queue: the stream window comes to the front, over other windows
     public func bringToFront() { window.bringToFront() }
     /// Main queue: Return the keyboard and mouse… from the stream's menu
+    /// Main queue: Share input only… from the stream's menu
+    public var onInputOnly: (() -> Void)? {
+        didSet { window.onInputOnly = onInputOnly }
+    }
     public var onReturnInput: (() -> Void)? {
         didSet { window.onReturnInput = onReturnInput }
     }

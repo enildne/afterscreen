@@ -19,6 +19,8 @@ private final class SoundRoute {
 public struct SenderSnapshot {
     public var state = "Idle"
     public var isStreaming = false
+    /// The picture is off; the connection and the keyboard and mouse go on
+    public var inputOnly = false
     public var peer: Welcome?
     public var link: LinkKind?
     public var interface: String?
@@ -189,6 +191,8 @@ public final class SenderSession {
     /// No idle sleep under the extended display
     private var activity: NSObjectProtocol?
     private var timers: [DispatchSourceTimer] = []
+    /// Telemetry and brightness: only while the picture runs
+    private var streamTimers: [DispatchSourceTimer] = []
     private var ended = false
     private let metrics = ProcessMetrics()
     private var latency = LatencyStats(window: 40)
@@ -254,6 +258,51 @@ public final class SenderSession {
         applyInput()
     }
 
+    /// Main queue: the picture stops; the connection, the pairing and the input stay
+    /// Only to a receiver that takes it, while streaming
+    public func pauseStream() {
+        guard purpose == .display, snapshot.isStreaming, closing == nil, !stopping, !ended, handoff == nil,
+              snapshot.peer?.streamPause == true, let c = connection, !c.isClosed else { return }
+        streamTimers.forEach { $0.cancel() }
+        streamTimers.removeAll()
+        capture?.stop()
+        capture = nil
+        streamer?.stop()
+        streamer = nil
+        cursor?.stop()
+        cursor = nil
+        stopSound()
+        // The receiver puts its own output level back as the picture ends
+        outputSent = false
+        osMirror?.stop()
+        osMirror = nil
+        display = nil
+        if let a = activity { ProcessInfo.processInfo.endActivity(a) }
+        activity = nil
+        c.send(Message(type: .streamStop))
+        update {
+            $0.isStreaming = false
+            $0.inputOnly = true
+            $0.config = nil
+            $0.throughputBitsPerSecond = 0
+            $0.captureFPS = 0
+            $0.sentFPS = 0
+            $0.state = L10n.t("Input only", "입력만 공유 중")
+        }
+        applyInput()
+    }
+
+    /// Main queue: the picture again, measured and configured as at the start
+    public func resumeStream() {
+        guard snapshot.inputOnly, !ended, !stopping, let c = connection, !c.isClosed else { return }
+        update {
+            $0.inputOnly = false
+            $0.state = L10n.t("Measuring the link", "링크 속도 측정 중")
+        }
+        applyInput()
+        probe(c)
+    }
+
     /// Main queue: the right or left edge while the stream is full screen, as set now
     public func setInputFullScreenEdge(_ on: Bool, side: InputSide) {
         inputFullScreenEdge = on
@@ -263,7 +312,8 @@ public final class SenderSession {
 
     /// The router's mode and edge as the settings and the receiver's presentation make them
     private func resolvedInput() -> (mode: InputSharingMode, side: InputSide) {
-        let full = snapshot.receiverOptions?.isFullScreen ?? false
+        // Input only counts as full screen: the receiver's whole screen is there, so the right or left edge option applies
+        let full = snapshot.inputOnly || (snapshot.receiverOptions?.isFullScreen ?? false)
         return InputSharingMode.resolve(mode: inputMode, side: inputSide, fullScreen: full,
                                         edgeInFullScreen: inputFullScreenEdge, fullScreenSide: inputFullScreenSide)
     }
@@ -922,8 +972,9 @@ public final class SenderSession {
         let reason = closing ?? reason
         if snapshot.pairing != nil { update { $0.pairing = nil } }
         if SenderSession.logStats { FileHandle.standardError.write(Data("[sender] session ended: \(reason)\n".utf8)) }
-        timers.forEach { $0.cancel() }
+        (timers + streamTimers).forEach { $0.cancel() }
         timers.removeAll()
+        streamTimers.removeAll()
         testRun?.stop()
         testRun = nil
         capture?.stop()
@@ -1034,6 +1085,10 @@ public final class SenderSession {
             guard let stats = try? JSONWire.decode(ReceiverStats.self, from: m.payload) else { return }
             snapshot.receiver = stats
             testRun?.receiverStats(stats)
+        case .streamRequest:
+            // The receiver's menu; only while input is shared with it
+            guard purpose == .display, snapshot.peer != nil, let on = m.payload.first.map({ $0 != 0 }) else { return }
+            on ? resumeStream() : pauseStream()
         case .receiverOptions:
             // Unreadable, as from a newer receiver: no edits offered
             let options = try? JSONWire.decode(ReceiverOptions.self, from: m.payload)
@@ -1476,9 +1531,10 @@ public final class SenderSession {
     }
 
     private func startTimers() {
-        timers.append(DispatchSource.repeating(on: .main, every: 1, after: 1) { [weak self] in self?.sampleTelemetry() })
+        streamTimers.forEach { $0.cancel() }
+        streamTimers = [DispatchSource.repeating(on: .main, every: 1, after: 1) { [weak self] in self?.sampleTelemetry() }]
         // Brightness keys animate; 5 Hz keeps the iMac close behind
-        timers.append(DispatchSource.repeating(on: .main, every: 0.2) { [weak self] in self?.followBrightness() })
+        streamTimers.append(DispatchSource.repeating(on: .main, every: 0.2) { [weak self] in self?.followBrightness() })
         lastSample = Date()
     }
 

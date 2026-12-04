@@ -116,10 +116,12 @@ final class StreamWindow {
         var settings: (() -> Void)?
         var returnInput: (() -> Void)?
         var toggleFullScreen: (() -> Void)?
+        var inputOnly: (() -> Void)?
 
         @objc func toggleFullScreenWindow() { toggleFullScreen?() }
         @objc func returnInputToSender() { returnInput?() }
         @objc func stopStream() { stop?() }
+        @objc func shareInputOnly() { inputOnly?() }
         @objc func toggleHeadsUp() { toggleHUD?() }
         @objc func openSettings() { settings?() }
     }
@@ -139,6 +141,9 @@ final class StreamWindow {
         if let full = fullScreen {
             item(full ? L10n.t("Exit full screen", "전체 화면 해제") : L10n.t("Full screen", "전체 화면"), #selector(MenuActions.toggleFullScreenWindow))
             menu.addItem(.separator())
+        }
+        if target?.inputOnly != nil {
+            item(L10n.t("Share input only (stop the picture)", "입력만 공유 (화면 스트림 끄기)"), #selector(MenuActions.shareInputOnly))
         }
         item(L10n.t("Stop the stream", "스트림 중지"), #selector(MenuActions.stopStream))
         item(hudShown ? L10n.t("Hide the HUD", "HUD 숨기기") : L10n.t("Show the HUD", "HUD 보기"), #selector(MenuActions.toggleHeadsUp))
@@ -203,6 +208,9 @@ final class StreamWindow {
     var onWindowClick: (() -> Void)?
     /// Sender's keyboard and mouse are playing on this Mac: ask for them back from the menu
     var inputHere = false
+    var onInputOnly: (() -> Void)? {
+        didSet { actions.inputOnly = onInputOnly }
+    }
     var onReturnInput: (() -> Void)? {
         didSet { actions.returnInput = onReturnInput }
     }

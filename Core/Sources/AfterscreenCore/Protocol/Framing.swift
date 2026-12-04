@@ -55,6 +55,12 @@ public enum MessageType: UInt8, CaseIterable {
     case inputEvent = 0x2A
     /// Where input is: enter, leave, release, keepalive, mode
     case inputControl = 0x2B
+    /// Sender to receiver: the picture stops, the connection and the input stay; a new `config` starts it again
+    /// Sent only to receivers whose welcome has `streamPause`
+    case streamStop = 0x2C
+    /// Receiver to sender, on the main connection: `u8` 0 stop the picture (input only), 1 show it again
+    /// The sender may refuse; it answers with `streamStop` or a new `config`
+    case streamRequest = 0x2D
     case probe = 0x30
     case probeResult = 0x31
     case ping = 0x40

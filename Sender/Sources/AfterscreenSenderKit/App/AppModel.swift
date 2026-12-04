@@ -548,6 +548,17 @@ public final class AppModel: ObservableObject {
         PanelBrightness.setBuiltIn(level)
     }
 
+    /// The picture off or on inside the live session: off leaves the keyboard and mouse shared
+    /// Whether the menus offer the switch: a live session whose receiver takes the stop and plays input
+    public var canPauseStream: Bool {
+        let s = snapshot
+        return (s.isStreaming || s.inputOnly) && s.peer?.streamPause == true && s.peer?.inputInjection == true
+    }
+
+    public func setStream(_ on: Bool) {
+        on ? session?.resumeStream() : session?.pauseStream()
+    }
+
     public func setDeband(_ level: Deband) {
         settings.deband = level
         session?.setDeband(level)
