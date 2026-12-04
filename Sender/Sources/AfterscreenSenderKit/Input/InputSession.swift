@@ -53,13 +53,14 @@ final class InputSession {
     init(mode: InputSharingMode, hotkey: InputHotkey, side: InputSide, flags: UInt8 = 0, receiverPlays: Bool, virtualDisplays: @escaping () -> [CGDirectDisplayID]) {
         self.receiverPlays = receiverPlays
         self.virtualDisplays = virtualDisplays
-        router.flags = flags
+        router.flags = flags | InputOptionFlags.pointer
         router.hotkey = hotkey
         router.side = side
         router.mode = mode
         router.sendEvent = { [weak self] in self?.send(.inputEvent, InputWire.encode($0)) }
         router.sendControl = { [weak self] in self?.send(.inputControl, InputWire.encode($0)) }
         router.warp = { CGWarpMouseCursorPosition($0) }
+        router.streamArea = { [weak self] in self?.virtualDisplays().first.map { CGDisplayBounds($0) } }
         router.onPlace = { [weak self] place in
             // Holding back mouse events does not stop the pointer: the system moves it from the raw device
             // Apart from the pointer, the receiver has the mouse; events still carry their deltas
@@ -116,7 +117,7 @@ final class InputSession {
     }
 
     func update(mode: InputSharingMode, hotkey: InputHotkey, side: InputSide, flags: UInt8) {
-        router.flags = flags
+        router.flags = flags | InputOptionFlags.pointer
         router.hotkey = hotkey
         router.side = side
         router.mode = mode

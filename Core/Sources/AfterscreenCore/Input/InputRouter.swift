@@ -11,6 +11,8 @@ public enum InputOptionFlags {
     public static let notice: UInt8 = 1
     /// The stream comes to the front whenever input leaves the receiver
     public static let raise: UInt8 = 2
+    /// The receiver answers a release with where its pointer was
+    public static let pointer: UInt8 = 4
 }
 
 /// How the sender's keyboard and mouse reach the receiver
@@ -160,6 +162,10 @@ public final class InputRouter {
     public var sendControl: ((InputControl) -> Void)?
     /// Puts the sender's pointer back, points
     public var warp: ((CGPoint) -> Void)?
+    /// The screen that shows the receiver's stream, in this Mac's coordinates; nil: unknown
+    public var streamArea: (() -> CGRect?)?
+    /// Ticks left in which the receiver's pointer position may still arrive after a hotkey or click return
+    private var positionWait = 0
     public var onPlace: ((Place) -> Void)?
 
     /// Downs sent over; their ups follow
@@ -182,6 +188,7 @@ public final class InputRouter {
     /// Pushing the edge counts again once the pointer has been away from it
     private var edgeArmed = true
     static let armDepth: CGFloat = 12
+    static let positionWaitTicks = 2
     static let silenceLimit = 4
     static let refusalPause = 10
 
@@ -219,6 +226,10 @@ public final class InputRouter {
             if down, !autorepeat, hotkey.matches(usage: usage, modifiers: mods) {
                 withheldKeys.insert(usage)
                 enter(y: nil, reason: .hotkey)
+                // On the streamed display: the receiver's pointer goes to the same place on its picture
+                if let area = streamArea?(), area.width > 0, area.height > 0, area.contains(location) {
+                    sendControl?(.position(x: Float((location.x - area.minX) / area.width), y: Float((location.y - area.minY) / area.height)))
+                }
                 return .swallow
             }
         case let .button(b, down, _):
@@ -254,6 +265,7 @@ public final class InputRouter {
             if down, !autorepeat, hotkey.matches(usage: usage, modifiers: mods) {
                 withheldKeys.insert(usage)
                 returnToLocal(notify: true)
+                positionWait = InputRouter.positionWaitTicks
                 return .swallow
             }
             // Pressed here before the switch: the sender sees its up, and its repeats go nowhere
@@ -276,6 +288,13 @@ public final class InputRouter {
 
     /// A control from the receiver
     public func receive(_ control: InputControl) {
+        // After a hotkey or click return: where the receiver's pointer was, on the stream; the pointer goes there
+        if case let .position(x, y) = control {
+            guard place == .local, positionWait > 0, let area = streamArea?(), area.width > 0, area.height > 0 else { return }
+            positionWait = 0
+            warp?(CGPoint(x: area.minX + CGFloat(x) * area.width, y: area.minY + CGFloat(y) * area.height))
+            return
+        }
         guard place == .remote else { return }
         switch control {
         case .keepalive:
@@ -287,6 +306,7 @@ public final class InputRouter {
             // A click or the menu on the receiver, with no position: the pointer sits where it went out, at the edge,
             // and the first nudge would take it out again; it must move inward first
             if reason == .click || reason == .menu { edgeArmed = false }
+            if reason == .click { positionWait = InputRouter.positionWaitTicks }
         default:
             break
         }
@@ -297,6 +317,7 @@ public final class InputRouter {
     public func tick() {
         guard place == .remote else {
             if refusedTicks > 0 { refusedTicks -= 1 }
+            if positionWait > 0 { positionWait -= 1 }
             return
         }
         ticksSinceEnter += 1

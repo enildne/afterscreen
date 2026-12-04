@@ -30,6 +30,8 @@ public final class ReceiverScreen: StreamDisplay {
     var onFullScreenChange: (() -> Void)? {
         didSet { window.onFullScreenChange = onFullScreenChange }
     }
+    /// Main queue: where the stream's picture is on screen, window or full screen; nil before it shows
+    var pictureScreenRect: CGRect? { window.pictureScreenRect }
     /// Main queue: a notice on the stream, bottom centre for a few seconds
     func showNotice(_ title: String) { window.showNotice(title, detail: nil) }
     /// Main queue: the stream window comes to the front, over other windows

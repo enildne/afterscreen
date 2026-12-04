@@ -22,7 +22,7 @@ final class InputWireTests: XCTestCase {
             .enter(y: nil, reason: .hotkey, modifiers: InputModifiers.alt),
             .leave(y: 1, reason: .click),
             .leave(y: nil, reason: .timeout),
-            .release, .keepalive, .mode(2, side: .right), .mode(1, side: .bottom),
+            .release, .keepalive, .mode(2, side: .right), .mode(1, side: .bottom), .position(x: 0.25, y: 0.75),
         ]
         for c in controls { XCTAssertEqual(try InputWire.decodeControl(InputWire.encode(c)), c) }
     }
@@ -43,6 +43,7 @@ final class InputWireTests: XCTestCase {
         XCTAssertEqual(bytes(InputWire.encode(InputControl.mode(2, side: .right))), [5, 2, 0])
         XCTAssertEqual(bytes(InputWire.encode(InputControl.mode(1, side: .bottom))), [5, 1, 3])
         XCTAssertEqual(bytes(InputWire.encode(InputControl.mode(3, side: .right))), [5, 3, 0])
+        XCTAssertEqual(bytes(InputWire.encode(InputControl.position(x: 0.5, y: 1))), [6, 0, 0, 0, 0x3F, 0, 0, 0x80, 0x3F])
         XCTAssertEqual(bytes(InputWire.encode(InputControl.mode(2, side: .left, flags: 3))), [5, 2, 1, 3])
     }
 

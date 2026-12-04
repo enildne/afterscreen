@@ -1004,6 +1004,14 @@ final class StreamWindow {
         return CGRect(x: r.minX / scale, y: (h - r.maxY) / scale, width: r.width / scale, height: r.height / scale)
     }
 
+    /// Where the picture is on screen, in Quartz coordinates (y down from the main screen's top)
+    /// nil until the window shows one
+    var pictureScreenRect: CGRect? {
+        guard let window = window, window.isVisible, contentPixels.width > 0, let main = NSScreen.screens.first else { return nil }
+        let r = window.convertToScreen(view.convert(videoRect, to: nil))
+        return CGRect(x: r.minX, y: main.frame.height - r.maxY, width: r.width, height: r.height)
+    }
+
     /// Points of the view beside the camera notch
     /// The stream sits below them
     /// A full-screen Space already ends there
