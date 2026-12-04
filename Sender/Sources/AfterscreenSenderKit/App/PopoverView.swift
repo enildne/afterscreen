@@ -670,8 +670,8 @@ private struct InputSharingCard: View {
         Card(title: L10n.t("Keyboard and mouse", "키보드·마우스 공유")) {
             VStack(alignment: .leading, spacing: 8) {
                 Row(label: L10n.t("Switch by", "전환 방식"), value: "",
-                    help: L10n.t("Screen edge: push the pointer off the chosen edge of \(mac) to reach \(receiver), off the opposite edge of \(receiver) to come back. Click + hotkey: the hotkey sends input to \(receiver); click \(receiver)'s stream window, or press the hotkey again, to come back. Use it with the window presentation",
-                                 "가장자리: \(mac) 화면의 고른 쪽 끝으로 밀면 \(receiver)로, \(receiver)의 반대쪽 끝으로 밀면 돌아옵니다. 클릭 + 단축키: 단축키를 누르면 \(receiver)로 넘어가고, \(receiver)의 스트림 창을 클릭하거나 단축키를 다시 누르면 돌아옵니다. 창 모드에서 쓰는 방식입니다")) {
+                    help: L10n.t("Click + hotkey: the hotkey sends input to \(receiver); click \(receiver)'s stream window, or press the hotkey again, to come back (the window presentation). Adding the screen edge: pushing the pointer off the chosen edge also reaches \(receiver), and pushing off \(receiver)'s opposite edge (the same edge for top and bottom) brings it back",
+                                 "클릭 + 단축키: 단축키를 누르면 \(receiver)로 넘어가고, \(receiver)의 스트림 창을 클릭하거나 단축키를 다시 누르면 돌아옵니다(창 모드). 가장자리를 더하면 고른 쪽 끝으로 밀어서도 \(receiver)로 넘어가고, \(receiver)의 반대쪽 끝(위/아래는 같은 쪽 끝)으로 밀면 돌아옵니다")) {
                     Picker("", selection: $settings.inputSharing) {
                         ForEach(InputSharingMode.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
@@ -682,8 +682,8 @@ private struct InputSharingCard: View {
                 if settings.inputSharing == .edge {
                     Row(label: L10n.t("Edge", "가장자리"),
                         value: "",
-                        help: L10n.t("The edge of \(mac)'s screens that leads to \(receiver). \(receiver)'s opposite edge brings input back",
-                                     "\(receiver)로 넘어가는 \(mac) 화면의 가장자리입니다. \(receiver)는 반대쪽 가장자리로 밀면 돌아옵니다")) {
+                        help: L10n.t("The edge that leads to \(receiver): the streamed display's own when nothing lies beyond it, else \(mac)'s outer edge. \(receiver)'s opposite edge brings input back (top and bottom: the same edge)",
+                                     "\(receiver)로 넘어가는 가장자리입니다. 스트리밍 화면 쪽에 다른 화면이 붙어 있지 않으면 그 화면의 끝, 아니면 \(mac) 화면의 바깥쪽 끝입니다. \(receiver)는 반대쪽 가장자리(위/아래는 같은 쪽)로 밀면 돌아옵니다")) {
                         Picker("", selection: $settings.inputSide) {
                             ForEach(InputSide.allCases, id: \.self) { Text($0.title).tag($0) }
                         }
@@ -694,8 +694,8 @@ private struct InputSharingCard: View {
                 }
                 if settings.inputSharing != .off {
                     Row(label: L10n.t("Hotkey", "단축키"), value: "",
-                        help: L10n.t("Needs Control, Option or Command. Also brings input back from \(receiver) in either mode. Esc cancels",
-                                     "Control, Option, Command 중 하나가 필요합니다. 어느 방식에서든 \(receiver)에서 돌아올 때도 씁니다. Esc로 취소합니다")) {
+                        help: L10n.t("Needs Control, Option or Command. Sends input to \(receiver) and brings it back, in either mode. Esc cancels",
+                                     "Control, Option, Command 중 하나가 필요합니다. 어느 방식에서든 \(receiver)로 넘길 때와 돌아올 때 씁니다. Esc로 취소합니다")) {
                         Button(recording ? L10n.t("Press keys…", "키를 누르세요…") : settings.inputHotkey.label) { recording ? stopRecording() : startRecording() }
                             .buttonStyle(.bordered)
                     }

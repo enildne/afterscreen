@@ -20,7 +20,7 @@ public enum MacKeyMap {
     public static func usage(forKeyCode code: UInt16) -> UInt16 { toUsage[code] ?? 0 }
 
     /// macOS virtual key code for a HID usage; nil when this Mac has no such key
-    public static func keyCode(forUsage usage: UInt16) -> UInt16? { toKeyCode[usage] }
+    public static func keyCode(forUsage usage: UInt16) -> UInt16? { toKeyCode[usage] ?? substituteKeyCode[usage] }
 
     public static func modifiers(cgFlags f: UInt64) -> UInt8 {
         var m: UInt8 = 0
@@ -56,9 +56,20 @@ public enum MacKeyMap {
         (71, 0x53), (75, 0x54), (67, 0x55), (78, 0x56), (69, 0x57), (76, 0x58),
         (83, 0x59), (84, 0x5A), (85, 0x5B), (86, 0x5C), (87, 0x5D), (88, 0x5E), (89, 0x5F), (91, 0x60), (92, 0x61), (82, 0x62),
         (65, 0x63), (10, 0x64), (81, 0x67),
-        (105, 0x68), (107, 0x69), (113, 0x6A), (106, 0x6B), (64, 0x6C), (79, 0x6D), (80, 0x6E),
+        (105, 0x68), (107, 0x69), (113, 0x6A), (106, 0x6B), (64, 0x6C), (79, 0x6D), (80, 0x6E), (90, 0x6F),
+        // Application (context menu) key of a PC keyboard
+        (110, 0x65),
+        // Apple JIS keyboards: keypad comma, Ro (underscore), Yen, Kana (LANG1), Eisu (LANG2)
+        (95, 0x85), (94, 0x87), (93, 0x89), (104, 0x90), (102, 0x91),
     ]
+
+    /// Usages a Mac has no key of its own for, played as the key in the same place
+    /// Only this way: a Mac sender never sends them
+    /// PrintScreen, ScrollLock and Pause sit where Apple keyboards have F13, F14 and F15
+    /// Non-US # sits where the ANSI backslash is
+    static let substitutes: [(usage: UInt16, keyCode: UInt16)] = [(0x46, 105), (0x47, 107), (0x48, 113), (0x32, 42)]
 
     private static let toUsage: [UInt16: UInt16] = Dictionary(uniqueKeysWithValues: pairs.map { ($0.0, $0.1) })
     private static let toKeyCode: [UInt16: UInt16] = Dictionary(uniqueKeysWithValues: pairs.map { ($0.1, $0.0) })
+    private static let substituteKeyCode: [UInt16: UInt16] = Dictionary(uniqueKeysWithValues: substitutes.map { ($0.usage, $0.keyCode) })
 }
