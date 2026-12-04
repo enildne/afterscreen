@@ -62,7 +62,27 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
     /// Ended for a sender's edit; it comes right back
     private var reopening = false
 
+    /// Plays a trusted sender's keyboard and mouse, when the user allowed it
+    private lazy var input = InputInjector(allowed: { [weak self] in
+        guard let self = self else { return false }
+        return self.settings.allowInput && InputPlayPermission.granted && self.session?.trusted == true
+    }, reversed: { [weak self] in (self?.settings.reverseWheel ?? false, self?.settings.reverseTrackpad ?? false) })
+
     public override init() {}
+
+    /// The ring marks this Mac's pointer: shown while input is here, or sharing is off
+    private func updatePointer() {
+        screen?.pointerRing = input.mode == 0 || input.active
+        showStatus(link: statusLink)
+    }
+
+    /// S: the sender has the keyboard and mouse; R: this Mac has them; nothing while sharing is off
+    private var inputMark: String? {
+        guard input.mode != 0, session != nil else { return nil }
+        return input.active ? "R" : "S"
+    }
+
+    private var statusLink: LinkKind?
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         // Default SIGTERM exits without applicationWillTerminate
@@ -98,6 +118,17 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
         if let gpu = screen?.gpuName { FileHandle.standardError.write(Data("[receiver] Drawing on \(gpu)\n".utf8)) }
         if let peak = screen?.panelPeakNits { FileHandle.standardError.write(Data("[receiver] Panel peak \(Int(peak.rounded())) nits\n".utf8)) }
         screen?.onExitRequest = { [weak self] in self?.stopStreaming() }
+        input.onActive = { [weak self] on in
+            self?.screen?.inputHere = on
+            self?.updatePointer()
+        }
+        input.onMode = { [weak self] _ in self?.updatePointer() }
+        // Click + hotkey: a click on the stream window brings input back to the sender
+        screen?.onWindowClick = { [weak self] in
+            guard let self = self, self.input.mode == 2 else { return }
+            self.input.returnToSender(reason: .click)
+        }
+        screen?.onReturnInput = { [weak self] in self?.input.returnToSender(reason: .menu) }
         screen?.onSettingsRequest = { [weak self] in self?.openSettings(overStream: true) }
         screen?.onRelinkTimeout = { [weak self] in
             guard let self = self else { return }
@@ -171,6 +202,7 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
             hardware.panelPixels = o.pixels
             hardware.panelPoints = HardwareInfo.points(forPanel: o.pixels, scale: o.scale ?? HardwareInfo.backingScale(id))
         }
+        hardware.inputInjection = settings.allowInput && InputPlayPermission.granted
         return hardware
     }
 
@@ -277,6 +309,9 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
             guard let session = session else { return }
             self?.applyRemote(change, from: session)
         }
+        input.sendControl = { [weak session] in session?.sendInput($0) }
+        session.onInputEvent = { [weak self] event in self?.input.play(event) }
+        session.onInputControl = { [weak self] control in self?.input.control(control) }
         session.onLanguage = { [weak self] language in
             guard let self = self, self.settings.language != language else { return }
             self.settings.language = language
@@ -289,6 +324,8 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
             }
             // Only the current session's end resets the app
             guard self.session === session else { return }
+            // Keys and buttons held for the sender are lifted; the ring returns
+            self.input.reset()
             let duration = self.startedAt.map { Int(Date().timeIntervalSince($0)) } ?? 0
             let peer = session?.peer?.name
             self.lastSummary = ("Last session: \(peer ?? "sender"), \(duration / 60)m \(duration % 60)s — \(reason)",
@@ -319,9 +356,11 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
     /// Display icon, with the link's mark while streaming
     /// Text on macOS 10.15, which lacks SF Symbols
     private func showStatus(link: LinkKind?) {
+        statusLink = link
         if #available(macOS 11, *) {
             statusItem.button?.image = StatusIcon.image(link: link, role: .receiver)
-            statusItem.button?.title = ""
+            statusItem.button?.title = inputMark ?? ""
+            statusItem.button?.imagePosition = inputMark == nil ? .imageOnly : .imageLeft
         } else {
             statusItem.button?.title = link == nil ? "▭" : "▭ ●"
         }
@@ -353,7 +392,13 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
 
     private func hudContent() -> HUDContent? {
         guard let session = session, let config = session.config else { return nil }
-        return HUDContent.make(peer: session.peer?.name, config: config, telemetry: session.telemetry)
+        var content = HUDContent.make(peer: session.peer?.name, config: config, telemetry: session.telemetry)
+        if let mark = inputMark, !content.sections.isEmpty {
+            let who = mark == "R" ? ComputerName.current : (session.peer?.name ?? L10n.t("Sender", "송신기"))
+            content.sections[0].rows.insert(HUDContent.Row(label: L10n.t("Keyboard and mouse", "키보드·마우스"), value: "\(mark) · \(who)"), at: 0)
+            content.summary = mark + " · " + content.summary
+        }
+        return content
     }
 
     // MARK: - Menu
@@ -379,6 +424,12 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
         info(L10n.t(lastSummary.english, lastSummary.korean))
         info(L10n.t("While streaming: ⌥⌘I toggles the HUD, Esc twice stops", "스트리밍 중: ⌥⌘I로 정보 표시, Esc 두 번으로 중지"))
         menu.addItem(.separator())
+        if input.active {
+            let back = NSMenuItem(title: L10n.t("Return the keyboard and mouse to the sender", "키보드·마우스를 송신기로 되돌리기"),
+                                  action: #selector(returnInput), keyEquivalent: "")
+            back.target = self
+            menu.addItem(back)
+        }
         if session != nil {
             let stop = NSMenuItem(title: L10n.t("Stop Streaming", "스트리밍 중지"), action: #selector(stopStreaming), keyEquivalent: "")
             stop.target = self
@@ -388,6 +439,10 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
         prefs.target = self
         menu.addItem(prefs)
         menu.addItem(NSMenuItem(title: L10n.t("Quit Afterscreen Receiver", "Afterscreen Receiver 종료"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+    }
+
+    @objc private func returnInput() {
+        input.returnToSender(reason: .menu)
     }
 
     @objc private func stopStreaming() {

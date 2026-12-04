@@ -162,7 +162,7 @@ public final class SenderAppDelegate: NSObject, NSApplicationDelegate, NSPopover
     /// M is wider than G; digits wider than "."
     private lazy var statsWidth: CGFloat = {
         let font = statusItem.button?.font ?? NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-        let text = ceil(("60fps · 888M" as NSString).size(withAttributes: [.font: font]).width)
+        let text = ceil(("R 60fps · 888M" as NSString).size(withAttributes: [.font: font]).width)
         return ceil(StatusIcon.image(link: nil, role: .sender).size.width) + 4 + text + 12
     }()
 

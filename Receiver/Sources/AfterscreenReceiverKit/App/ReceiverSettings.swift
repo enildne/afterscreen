@@ -47,6 +47,23 @@ public final class ReceiverSettings: ObservableObject {
         static let display = "display"
         static let displayName = "displayName"
         static let matchPanelMode = "matchPanelMode"
+        static let allowInput = "allowInput"
+        static let reverseWheel = "reverseWheel"
+        static let reverseTrackpad = "reverseTrackpad"
+    }
+
+    /// Flips a sender's mouse wheel scrolling here, for a scroll reverser on this Mac
+    @Published public var reverseWheel: Bool {
+        didSet { defaults.set(reverseWheel, forKey: Key.reverseWheel) }
+    }
+    /// Flips a sender's trackpad scrolling here
+    @Published public var reverseTrackpad: Bool {
+        didSet { defaults.set(reverseTrackpad, forKey: Key.reverseTrackpad) }
+    }
+
+    /// A trusted sender may play its keyboard and mouse here; off until switched on
+    @Published public var allowInput: Bool {
+        didSet { defaults.set(allowInput, forKey: Key.allowInput) }
     }
 
     /// Networks need a paired Mac; point-to-point cables never do
@@ -118,6 +135,9 @@ public final class ReceiverSettings: ObservableObject {
         pairedOnly = defaults.object(forKey: Key.pairedOnly) as? Bool ?? true
         display = defaults.string(forKey: Key.display).map { ChosenDisplay(key: $0, name: defaults.string(forKey: Key.displayName) ?? $0) }
         matchPanelMode = defaults.object(forKey: Key.matchPanelMode) as? Bool ?? true
+        allowInput = defaults.bool(forKey: Key.allowInput)
+        reverseWheel = defaults.bool(forKey: Key.reverseWheel)
+        reverseTrackpad = defaults.bool(forKey: Key.reverseTrackpad)
         if let id = defaults.string(forKey: Key.deviceID) {
             deviceID = id
         } else {

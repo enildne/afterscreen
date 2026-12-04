@@ -163,6 +163,10 @@ public final class SenderSettings: ObservableObject {
         static let receiverBrightness = "receiverBrightness"
         static let brightnessOffsets = "brightnessOffsets"
         static let endPower = "endPower"
+        static let inputSharing = "inputSharing"
+        static let inputSide = "inputSide"
+        static let inputHotkeyUsage = "inputHotkeyUsage"
+        static let inputHotkeyModifiers = "inputHotkeyModifiers"
     }
 
     /// This Mac's lasting identity, made once; receivers pair with it
@@ -234,6 +238,22 @@ public final class SenderSettings: ObservableObject {
         didSet { defaults.set(endPower.rawValue, forKey: Key.endPower) }
     }
 
+    /// Shares this Mac's keyboard and mouse with the receiver
+    @Published public var inputSharing: InputSharingMode {
+        didSet { defaults.set(inputSharing.rawValue, forKey: Key.inputSharing) }
+    }
+    /// The edge of this Mac's screens input leaves by in `.edge` mode; the receiver's opposite edge brings it back
+    @Published public var inputSide: InputSide {
+        didSet { defaults.set(Int(inputSide.rawValue), forKey: Key.inputSide) }
+    }
+    /// Takes input to the receiver in `.hotkey` mode; brings it back in either
+    @Published public var inputHotkey: InputHotkey {
+        didSet {
+            defaults.set(Int(inputHotkey.usage), forKey: Key.inputHotkeyUsage)
+            defaults.set(Int(inputHotkey.modifiers), forKey: Key.inputHotkeyModifiers)
+        }
+    }
+
     /// Frame rate and throughput next to the menu bar icon
     @Published public var menuBarStats: Bool {
         didSet { defaults.set(menuBarStats, forKey: Key.menuBarStats) }
@@ -297,6 +317,14 @@ public final class SenderSettings: ObservableObject {
         brightnessOffsets = (defaults.dictionary(forKey: Key.brightnessOffsets) ?? [:])
             .compactMapValues { ($0 as? NSNumber).map { BrightnessOffset.snapped($0.doubleValue) } }.filter { $0.value != 0 }
         endPower = defaults.enumValue(forKey: Key.endPower, default: .keepOn)
+        inputSharing = defaults.enumValue(forKey: Key.inputSharing, default: .off)
+        inputSide = (defaults.object(forKey: Key.inputSide) as? Int).flatMap { UInt8(exactly: $0) }.flatMap(InputSide.init(rawValue:)) ?? .right
+        if let usage = (defaults.object(forKey: Key.inputHotkeyUsage) as? Int).flatMap({ UInt16(exactly: $0) }), usage != 0,
+           let modifiers = (defaults.object(forKey: Key.inputHotkeyModifiers) as? Int).flatMap({ UInt8(exactly: $0) }) {
+            inputHotkey = InputHotkey(usage: usage, modifiers: modifiers)
+        } else {
+            inputHotkey = .standard
+        }
         language = defaults.enumValue(forKey: Key.language, default: .system)
         L10n.language = language
     }

@@ -69,6 +69,8 @@ public struct SenderSnapshot {
     public var wrongCodes = 0
     /// Receiver settings this Mac may change; nil from older receivers
     public var receiverOptions: ReceiverOptions?
+    /// Keyboard and mouse sharing, and why it may not run
+    public var inputStatus = InputStatus.off
 
     public init() {}
 
@@ -120,7 +122,17 @@ public final class SenderSession {
     private var fallback: [Route] = []
     /// Cursor and audio channel; never waits behind queued frames
     /// Main connection is the fallback
-    private var cursorConnection: Connection? { didSet { routeSound() } }
+    private var cursorConnection: Connection? {
+        didSet {
+            routeSound()
+            input?.link = cursorConnection
+        }
+    }
+    /// Shares this Mac's keyboard and mouse with the receiver, over the cursor channel
+    private var input: InputSession?
+    private var inputMode: InputSharingMode
+    private var inputHotkey: InputHotkey
+    private var inputSide: InputSide
     /// Where sound goes now; the audio thread reads it
     private let soundRoute = SoundRoute()
     private var displaySize: DisplaySize
@@ -195,6 +207,7 @@ public final class SenderSession {
                 sound: Bool = false, deband: Deband = .normal, resolution: StreamResolution = .panel,
                 role: DisplayRole = .extend, fit: MirrorFit = .mac, ownBrightness: Double? = nil,
                 brightnessOffsets: [String: Double] = [:], highRefresh: Bool = false,
+                inputMode: InputSharingMode = .off, inputHotkey: InputHotkey = .standard, inputSide: InputSide = .right,
                 senderID: String = "", pairings: PairingStoring = MemoryPairingStore()) {
         self.target = target
         self.senderID = senderID
@@ -210,6 +223,17 @@ public final class SenderSession {
         self.ownBrightness = ownBrightness
         self.brightnessOffsets = brightnessOffsets
         self.highRefresh = highRefresh
+        self.inputMode = inputMode
+        self.inputHotkey = inputHotkey
+        self.inputSide = inputSide
+    }
+
+    /// Main queue: input sharing as set now
+    public func setInput(mode: InputSharingMode, hotkey: InputHotkey, side: InputSide) {
+        inputMode = mode
+        inputHotkey = hotkey
+        inputSide = side
+        input?.update(mode: mode, hotkey: hotkey, side: side)
     }
 
     /// Main queue: nil follows this Mac; a level sets the receiver's
@@ -786,6 +810,10 @@ public final class SenderSession {
         let key = welcome.auth == nil ? nil : welcome.receiverID.flatMap { pairings.key(for: $0) }
         guard welcome.auth == nil || key != nil else { return end(reason) }
         let lost = route
+        // The cursor channel carries input: with the link in doubt, input stays here
+        // The channel opens again once the session is back
+        cursorConnection?.close(reason: reason)
+        cursorConnection = nil
         connection?.onClose = nil
         connection?.close(reason: reason)
         // Switching already, its new link proven: resume there
@@ -869,6 +897,9 @@ public final class SenderSession {
         activity = nil
         cursor?.stop()
         cursor = nil
+        input?.stop()
+        input = nil
+        update { $0.inputStatus = .off }
         cursorConnection?.close(reason: reason)
         cursorConnection = nil
         if let c = handoff?.connection {
@@ -1039,7 +1070,10 @@ public final class SenderSession {
             FileHandle.standardError.write(Data("[sender] admitted by \(welcome.name): \(how)\n".utf8))
         }
         setDeband(deband)
-        if purpose == .display { openCursorChannel(token: welcome.channelToken) }
+        if purpose == .display {
+            openCursorChannel(token: welcome.channelToken)
+            startInput(welcome)
+        }
         update { $0.state = L10n.t("Measuring the link", "링크 속도 측정 중") }
         if let c = connection { probe(c) }
     }
@@ -1164,6 +1198,16 @@ public final class SenderSession {
         }
     }
 
+    private func startInput(_ welcome: Welcome) {
+        input?.stop()
+        let input = InputSession(mode: inputMode, hotkey: inputHotkey, side: inputSide, receiverPlays: welcome.inputInjection == true,
+                                 virtualDisplays: { [weak self] in self?.display.map { [$0.displayID] } ?? [] })
+        input.onStatus = { [weak self] status in self?.update { $0.inputStatus = status } }
+        input.link = cursorConnection
+        input.start()
+        self.input = input
+    }
+
     /// Same route as the session
     /// On failure, the cursor stays on the main connection
     private func openCursorChannel(token: UInt32) {
@@ -1176,6 +1220,7 @@ public final class SenderSession {
                 c.onClose = { [weak self, weak c] _ in
                     if self?.cursorConnection === c { self?.cursorConnection = nil }
                 }
+                c.onMessage = { [weak self] m in self?.input?.receive(m) }
                 c.start(queue: .main)
                 c.send(Message(type: .cursorChannel, payload: ChannelWire.encode(token)))
                 self.cursorConnection = c

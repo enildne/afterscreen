@@ -142,6 +142,9 @@ public struct Welcome: Codable, Equatable {
     public var handoverToken: Data?
     /// Receiver app's version; receivers before 1.1.0 send none
     public var appVersion: String?
+    /// Plays the sender's keyboard and mouse here: allowed and permitted
+    /// Absent from older receivers: the sender shares no input with them
+    public var inputInjection: Bool?
 
     public init(protocolVersion: Int, name: String, modelID: String, marketingName: String, osVersion: String,
                 gpuNames: [String], panelPixels: PixelSize, panelPoints: PixelSize,
@@ -572,6 +575,144 @@ public enum ChannelWire {
     public static func decode(_ data: Data) throws -> UInt32 {
         var r = ByteReader(data)
         return try r.u32()
+    }
+}
+
+/// One keyboard or mouse event from the sender's own devices
+/// Platform neutral: HID usages, modifier bits, points; see `InputWire` for the bytes
+public enum InputEvent: Equatable {
+    /// Relative, in points of the sender's screen; +x right, +y down
+    case move(dx: Float, dy: Float)
+    /// 0 left, 1 right, 2 middle, 3 back, 4 forward
+    case button(button: UInt8, down: Bool, clickCount: UInt8)
+    /// +dy up, +dx left; `continuous`: pixels, else wheel notches
+    case scroll(dx: Int32, dy: Int32, continuous: Bool)
+    /// `usage`: HID Keyboard/Keypad page usage; never a modifier key. `modifiers`: `InputModifiers` held
+    case key(usage: UInt16, down: Bool, modifiers: UInt8, autorepeat: Bool)
+    /// Modifiers changed alone
+    case modifiers(UInt8)
+}
+
+/// Where the keyboard and mouse are
+public enum InputControl: Equatable {
+    public enum Reason: UInt8 {
+        /// The screen's edge
+        case edge = 0
+        case hotkey = 1
+        /// A click on the receiver's window
+        case click = 2
+        /// The receiver's menu
+        case menu = 3
+        /// Silence from the sender, or a lost permission
+        case timeout = 4
+    }
+
+    /// Sender → receiver: input is here now
+    /// `y`: 0...1 along the edge crossed; nil from a hotkey
+    case enter(y: Float?, reason: Reason, modifiers: UInt8)
+    /// Receiver → sender: input goes back
+    case leave(y: Float?, reason: Reason)
+    /// Sender → receiver: lift every key and button held
+    case release
+    /// Sender → receiver once a second while input is on the receiver
+    case keepalive
+    /// Sender → receiver: 0 off, 1 edge, 2 click and hotkey; the sender's edge for 1
+    case mode(UInt8, side: InputSide)
+}
+
+/// Keyboard and mouse sharing, as inputEvent (0x2A, sender → receiver) and inputControl (0x2B, both ways)
+/// Both ride the cursor channel; only to a receiver whose welcome says `inputInjection`
+/// Little-endian; payload = u8 kind, then the fields:
+///
+///     inputEvent
+///       1 move     f32 dx, f32 dy                        points, +x right, +y down
+///       2 button   u8 button, u8 down, u8 clickCount     0 left 1 right 2 middle 3 back 4 forward
+///       3 scroll   i32 dx, i32 dy, u8 continuous         +dy up, +dx left; 1: pixels, 0: wheel notches
+///       4 key      u16 usage, u8 down, u8 modifiers, u8 autorepeat
+///                  usage: USB HID Keyboard/Keypad page 0x07, never E0-E7; 0: a key without a usage
+///       5 modifiers u8 modifiers                         changed alone
+///     inputControl
+///       1 enter    f32 y, u8 reason, u8 modifiers        sender → receiver; y 0...1 along the edge, NaN: none
+///       2 leave    f32 y, u8 reason                      receiver → sender
+///       3 release                                        sender → receiver: lift all, input is back
+///       4 keepalive                                      sender → receiver, 1 per second while remote;
+///                                                        the receiver answers each with one; 4 s without an answer: the sender takes input back
+///       5 mode     u8 mode, u8 side                      0 off, 1 edge, 2 click + hotkey; side may be left out: 0
+///     side: the sender's edge input leaves by: 0 right, 1 left, 2 top, 3 bottom
+///       it arrives at the receiver's opposite edge, and leaves there to come back
+///       y runs down a right or left edge, and across a top or bottom edge, from 0 at the top or the left
+///     modifiers: 1 Shift, 2 Control, 4 Alt (Option), 8 Meta (Command, Windows, Super), 16 Caps Lock
+///     reason: 0 edge, 1 hotkey, 2 click, 3 menu, 4 timeout
+public enum InputWire {
+    public static func encode(_ event: InputEvent) -> Data {
+        var w = ByteWriter(capacity: 16)
+        switch event {
+        case let .move(dx, dy):
+            w.u8(1); w.f32(dx); w.f32(dy)
+        case let .button(button, down, clickCount):
+            w.u8(2); w.u8(button); w.u8(down ? 1 : 0); w.u8(clickCount)
+        case let .scroll(dx, dy, continuous):
+            w.u8(3); w.u32(UInt32(bitPattern: dx)); w.u32(UInt32(bitPattern: dy)); w.u8(continuous ? 1 : 0)
+        case let .key(usage, down, modifiers, autorepeat):
+            w.u8(4); w.u16(usage); w.u8(down ? 1 : 0); w.u8(modifiers); w.u8(autorepeat ? 1 : 0)
+        case let .modifiers(modifiers):
+            w.u8(5); w.u8(modifiers)
+        }
+        return w.data
+    }
+
+    public static func decodeEvent(_ data: Data) throws -> InputEvent {
+        var r = ByteReader(data)
+        switch try r.u8() {
+        case 1:
+            let dx = try r.f32(), dy = try r.f32()
+            // A NaN or infinite move would ruin the receiver's pointer position for good
+            guard dx.isFinite, dy.isFinite else { throw FramingError.invalid("input move") }
+            return .move(dx: dx, dy: dy)
+        case 2: return .button(button: try r.u8(), down: try r.u8() != 0, clickCount: try r.u8())
+        case 3: return .scroll(dx: Int32(bitPattern: try r.u32()), dy: Int32(bitPattern: try r.u32()), continuous: try r.u8() != 0)
+        case 4: return .key(usage: try r.u16(), down: try r.u8() != 0, modifiers: try r.u8(), autorepeat: try r.u8() != 0)
+        case 5: return .modifiers(try r.u8())
+        case let kind: throw FramingError.invalid("input event \(kind)")
+        }
+    }
+
+    /// No position: NaN on the wire
+    private static func position(_ y: Float?) -> Float { y ?? .nan }
+    private static func unposition(_ y: Float) -> Float? { y.isFinite ? min(1, max(0, y)) : nil }
+
+    public static func encode(_ control: InputControl) -> Data {
+        var w = ByteWriter(capacity: 10)
+        switch control {
+        case let .enter(y, reason, modifiers):
+            w.u8(1); w.f32(position(y)); w.u8(reason.rawValue); w.u8(modifiers)
+        case let .leave(y, reason):
+            w.u8(2); w.f32(position(y)); w.u8(reason.rawValue)
+        case .release: w.u8(3)
+        case .keepalive: w.u8(4)
+        case let .mode(m, side): w.u8(5); w.u8(m); w.u8(side.rawValue)
+        }
+        return w.data
+    }
+
+    public static func decodeControl(_ data: Data) throws -> InputControl {
+        var r = ByteReader(data)
+        func reason() throws -> InputControl.Reason {
+            let raw = try r.u8()
+            guard let v = InputControl.Reason(rawValue: raw) else { throw FramingError.invalid("input reason \(raw)") }
+            return v
+        }
+        switch try r.u8() {
+        case 1: let y = unposition(try r.f32()); let why = try reason(); return .enter(y: y, reason: why, modifiers: try r.u8())
+        case 2: let y = unposition(try r.f32()); return .leave(y: y, reason: try reason())
+        case 3: return .release
+        case 4: return .keepalive
+        case 5:
+            let m = try r.u8()
+            // Older senders send no side
+            return .mode(m, side: (try? r.u8()).flatMap(InputSide.init(rawValue:)) ?? .right)
+        case let kind: throw FramingError.invalid("input control \(kind)")
+        }
     }
 }
 

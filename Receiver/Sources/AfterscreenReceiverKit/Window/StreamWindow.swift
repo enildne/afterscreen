@@ -113,18 +113,24 @@ final class StreamWindow {
         var stop: (() -> Void)?
         var toggleHUD: (() -> Void)?
         var settings: (() -> Void)?
+        var returnInput: (() -> Void)?
 
+        @objc func returnInputToSender() { returnInput?() }
         @objc func stopStream() { stop?() }
         @objc func toggleHeadsUp() { toggleHUD?() }
         @objc func openSettings() { settings?() }
     }
 
-    static func makeMenu(hudShown: Bool, target: MenuActions?) -> NSMenu {
+    static func makeMenu(hudShown: Bool, inputHere: Bool = false, target: MenuActions?) -> NSMenu {
         let menu = NSMenu()
         func item(_ title: String, _ action: Selector) {
             let i = NSMenuItem(title: title, action: action, keyEquivalent: "")
             i.target = target
             menu.addItem(i)
+        }
+        if inputHere {
+            item(L10n.t("Return the keyboard and mouse to the sender", "키보드·마우스를 송신기로 되돌리기"), #selector(MenuActions.returnInputToSender))
+            menu.addItem(.separator())
         }
         item(L10n.t("Stop the stream", "스트림 중지"), #selector(MenuActions.stopStream))
         item(hudShown ? L10n.t("Hide the HUD", "HUD 숨기기") : L10n.t("Show the HUD", "HUD 보기"), #selector(MenuActions.toggleHeadsUp))
@@ -150,6 +156,12 @@ final class StreamWindow {
         return NSCursor(image: image, hotSpot: NSPoint(x: 12, y: 12))
     }()
 
+    /// Shown over the stream while the sender holds the keyboard and mouse: no pointer of this Mac's
+    static let hiddenPointer: NSCursor = {
+        let image = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { _ in true }
+        return NSCursor(image: image, hotSpot: NSPoint(x: 8, y: 8))
+    }()
+
     private static let windowFrameKey = "streamWindowFrame"
 
     /// The window presentation's last content rect, to reopen where it was left
@@ -171,6 +183,20 @@ final class StreamWindow {
     }
 
     var onExitRequest: (() -> Void)?
+    /// A click on the window; with the sender's input on this Mac, that sends it back
+    var onWindowClick: (() -> Void)?
+    /// Sender's keyboard and mouse are playing on this Mac: ask for them back from the menu
+    var inputHere = false
+    var onReturnInput: (() -> Void)? {
+        didSet { actions.returnInput = onReturnInput }
+    }
+    /// The ring is this Mac's pointer; hidden while the sender holds the input
+    var pointerRing = true {
+        didSet {
+            guard pointerRing != oldValue else { return }
+            applyPointer()
+        }
+    }
     var onSettingsRequest: (() -> Void)?
     var hudContent: (() -> HUDContent?)?
     var hudCorner = ReceiverSettings.HUDCorner.topRight
@@ -340,7 +366,7 @@ final class StreamWindow {
         actions.settings = { [weak self] in self?.onSettingsRequest?() }
         view.menuProvider = { [weak self] in
             guard let self = self else { return nil }
-            return StreamWindow.makeMenu(hudShown: !self.hud.isHidden, target: self.actions)
+            return StreamWindow.makeMenu(hudShown: !self.hud.isHidden, inputHere: self.inputHere, target: self.actions)
         }
         hud.menuProvider = view.menuProvider
         view.onLayout = { [weak self, weak renderer] bounds, scale in
@@ -445,8 +471,12 @@ final class StreamWindow {
                 return event
             }
         }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            self?.handleKey(event) ?? event
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
+            guard event.type == .keyDown else {
+                if event.window != nil, event.window === self?.window { self?.onWindowClick?() }
+                return event
+            }
+            return self?.handleKey(event) ?? event
         }
         hudTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refreshHUD() }
         view.needsLayout = true
@@ -726,7 +756,7 @@ final class StreamWindow {
         container.frame = NSRect(origin: .zero, size: frame.size)
         view.frame = container.bounds
         // The ring tells this Mac's pointer from the sender's; only the development window shows the system's
-        view.pointer = developmentWindow ? nil : StreamWindow.localPointer
+        view.pointer = pointerChoice
         window.contentView = container
         window.invalidateCursorRects(for: view)
         let center = NotificationCenter.default
@@ -769,6 +799,16 @@ final class StreamWindow {
 
     private func reportShown() {
         onShownChange?(power.on && window?.occlusionState.contains(.visible) == true)
+    }
+
+    private var pointerChoice: NSCursor? {
+        developmentWindow ? nil : (pointerRing ? StreamWindow.localPointer : StreamWindow.hiddenPointer)
+    }
+
+    private func applyPointer() {
+        guard let window = window else { return }
+        view.pointer = pointerChoice
+        window.invalidateCursorRects(for: view)
     }
 
     private func scheduleCursorHide() {

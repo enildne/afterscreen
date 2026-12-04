@@ -155,6 +155,9 @@ public final class ReceiverSession {
     public var trusted: Bool { keyed || cable }
     /// Main queue: a trusted sender's settings edit
     public var onOptionsChange: ((ReceiverOptionsChange) -> Void)?
+    /// Main queue: the sender's keyboard and mouse, for a trusted sender to play
+    public var onInputEvent: ((InputEvent) -> Void)?
+    public var onInputControl: ((InputControl) -> Void)?
     /// Main queue: the sender shows another language
     public var onLanguage: ((Language) -> Void)?
     /// Session queue: last language the sender reported
@@ -603,7 +606,7 @@ public final class ReceiverSession {
         case .switchover:
             switchOver()
         case .welcome, .probeResult, .pong, .stats, .keyRequest, .cursorChannel, .authOK, .paired, .pairWrong,
-             .handover, .handoverChallenge, .handoverProof, .handoverOK, .receiverOptions:
+             .handover, .handoverChallenge, .handoverProof, .handoverOK, .receiverOptions, .inputEvent, .inputControl:
             break
         }
     }
@@ -660,6 +663,22 @@ public final class ReceiverSession {
         display?.playAudio(packet)
     }
 
+    private func input(_ m: Message) {
+        guard !gated, currentPeer != nil else { return }
+        if m.type == .inputEvent, let event = try? InputWire.decodeEvent(m.payload) {
+            DispatchQueue.main.async { [weak self] in self?.onInputEvent?(event) }
+        } else if m.type == .inputControl, let control = try? InputWire.decodeControl(m.payload) {
+            DispatchQueue.main.async { [weak self] in self?.onInputControl?(control) }
+        }
+    }
+
+    /// Any queue: to the sender on the cursor channel; nothing while it is down
+    public func sendInput(_ control: InputControl) {
+        queue.async { [weak self] in
+            self?.cursorChannel?.send(Message(type: .inputControl, payload: InputWire.encode(control)))
+        }
+    }
+
     private func cursor(_ m: Message) {
         guard !gated else { return }
         if m.type == .cursorPos, let pos = try? CursorWire.parsePos(m.payload) {
@@ -678,6 +697,7 @@ public final class ReceiverSession {
             guard let self = self, let c = c else { return }
             if self.cursorChannel === c {
                 if m.type == .cursorPos || m.type == .cursorImage { self.cursor(m) }
+                if m.type == .inputEvent || m.type == .inputControl { self.input(m) }
                 if m.type == .audio { self.audio(m) }
                 if m.type == .volume { self.volume(m) }
                 return

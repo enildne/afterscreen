@@ -37,6 +37,24 @@ final class StatusTitleTests: XCTestCase {
         XCTAssertEqual(Format.compactGbps(12.5e9), figure + "12G")
     }
 
+    func testInputLetterShowsWhoHasTheKeyboardAndMouse() {
+        var s = SenderSnapshot()
+        s.isStreaming = true
+        s.sentFPS = 9
+        s.throughputBitsPerSecond = 33e6
+        XCTAssertEqual(StatusTitle.display(s, stats: false), "")
+        s.inputStatus = .here
+        XCTAssertEqual(StatusTitle.display(s, stats: false), "S")
+        s.inputStatus = .onReceiver
+        XCTAssertEqual(StatusTitle.display(s, stats: false), "R")
+        XCTAssertEqual(StatusTitle.display(s, stats: true), "R " + figure + "9fps · " + figure + "33M")
+        s.inputStatus = .receiverRefuses
+        XCTAssertNil(StatusTitle.input(s))
+        s.inputStatus = .here
+        s.isStreaming = false
+        XCTAssertNil(StatusTitle.input(s))
+    }
+
     func testIconOnlyUnlessStatsAreOn() {
         var s = SenderSnapshot()
         s.link = .usb

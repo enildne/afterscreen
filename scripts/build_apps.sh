@@ -97,7 +97,7 @@ SENDER_BIN="$(swift build -c release --package-path "$ROOT/Sender" --show-bin-pa
 # SDK below 26 turns off Liquid Glass on macOS 26+
 vtool -set-build-version macos "$SENDER_MIN_OS" "$SDK_VERSION" -replace -output "$OUT/AfterscreenSender" "$SENDER_BIN"
 bundle "$OUT/Afterscreen.app" "$OUT/AfterscreenSender" Afterscreen Sender \
-    "$(plist Afterscreen io.github.lakystars.afterscreen.sender Afterscreen "$SENDER_MIN_OS" '    <key>NSScreenCaptureUsageDescription</key><string>Afterscreen captures its virtual display to show it on the receiver.</string><key>NSAudioCaptureUsageDescription</key><string>Afterscreen plays the sound of this Mac on the receiver.</string>')" ""
+    "$(plist Afterscreen io.github.lakystars.afterscreen.sender Afterscreen "$SENDER_MIN_OS" '    <key>NSScreenCaptureUsageDescription</key><string>Afterscreen captures its virtual display to show it on the receiver.</string><key>NSAudioCaptureUsageDescription</key><string>Afterscreen plays the sound of this Mac on the receiver.</string><key>NSInputMonitoringUsageDescription</key><string>Afterscreen shares the keyboard and mouse of this Mac with the receiver. It watches them to send them over, and holds them back here while the receiver has them.</string>')" ""
 
 # SwiftPM in current Xcode targets macOS 12+ only
 # Receiver builds with swiftc directly
