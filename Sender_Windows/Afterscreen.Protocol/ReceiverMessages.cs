@@ -50,6 +50,12 @@ public sealed class ReceiverOptions
     public ReceiverEffect Effect { get; set; }
     public ReceiverOnDisconnect OnDisconnect { get; set; }
     public bool LaunchAtLogin { get; set; }
+    /// <summary>The stream covers the whole screen now (a window turned full screen counts); null from a receiver that does not say: the presentation tells.</summary>
+    public bool? FullScreen { get; set; }
+
+    /// <summary>Whether the stream covers the screen, as far as this says.</summary>
+    [JsonIgnore]
+    public bool IsFullScreen => FullScreen ?? (Presentation != ReceiverPresentation.window);
 
     /// <summary>As the receiver will report it after <paramref name="change"/> (Mac <c>applying</c>).</summary>
     public ReceiverOptions Applying(ReceiverOptionsChange change)
