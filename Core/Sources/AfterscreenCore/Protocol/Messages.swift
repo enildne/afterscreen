@@ -318,6 +318,8 @@ public struct ReceiverOptions: Codable, Equatable {
         case space
         /// Above everything, menu bar and Dock included
         case cover
+        /// An ordinary resizable window on the desktop
+        case window
     }
 
     /// Power-on and power-off effect

@@ -506,6 +506,7 @@ extension ReceiverOptions.Presentation {
         switch self {
         case .space: return L10n.t("A desktop of its own", "별도 데스크톱")
         case .cover: return L10n.t("Cover the whole screen", "화면 전체 덮기")
+        case .window: return L10n.t("A window", "창")
         }
     }
 }

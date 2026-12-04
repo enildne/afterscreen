@@ -89,6 +89,16 @@ final class ReceiverSettingsTests: XCTestCase {
         XCTAssertEqual(StreamWindow.Style(presentation: .cover, windowed: false).initialFrame(in: screen), screen)
     }
 
+    func testAWindowReopensWhereItWasLeft() {
+        let screen = NSRect(x: 0, y: 0, width: 2560, height: 1440)
+        let saved = NSRect(x: 300, y: 200, width: 900, height: 600)
+        XCTAssertEqual(StreamWindow.restoredFrame(saved: saved, on: screen), saved)
+        XCTAssertNil(StreamWindow.restoredFrame(saved: nil, on: screen), "nothing saved yet")
+        // Left on a screen no longer there, or one the window no longer fits
+        XCTAssertNil(StreamWindow.restoredFrame(saved: NSRect(x: 3000, y: 200, width: 900, height: 600), on: screen))
+        XCTAssertNil(StreamWindow.restoredFrame(saved: NSRect(x: 0, y: 0, width: 2600, height: 600), on: screen))
+    }
+
     func testStreamMenuAndPointer() {
         let saved = L10n.language
         L10n.language = .english
@@ -114,6 +124,19 @@ final class ReceiverSettingsTests: XCTestCase {
         let windowed = StreamWindow.Style(presentation: .space, windowed: true)
         XCTAssertTrue(windowed.mask.contains(.resizable))
         XCTAssertFalse(windowed.fullScreen)
+        // The window presentation opens the same as the development flag
+        let window = StreamWindow.Style(presentation: .window, windowed: false)
+        XCTAssertEqual(window.mask, windowed.mask)
+        XCTAssertEqual(window.level, .normal)
+        XCTAssertFalse(window.fullScreen)
+        let screen = NSRect(x: 100, y: 50, width: 2560, height: 1440)
+        let frame = window.initialFrame(in: screen)
+        XCTAssertEqual(frame.midX, screen.midX, accuracy: 1)
+        XCTAssertEqual(frame.midY, screen.midY, accuracy: 1)
+        XCTAssertTrue(screen.contains(frame))
+        let small = window.initialFrame(in: NSRect(x: 0, y: 0, width: 1000, height: 600))
+        XCTAssertEqual(small.width, 700, accuracy: 1)
+        XCTAssertEqual(small.height, 420, accuracy: 1)
     }
 
     func testWiredOnlyRefusesWiFi() {
