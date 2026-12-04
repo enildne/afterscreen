@@ -56,6 +56,27 @@ public sealed class AppSettings
     public bool ShowResources { get; set; }
     public bool ShowHardware { get; set; }
 
+    /// <summary>Keyboard and mouse sharing with the receiver: off | hotkeyOnly | hotkey | edge. Default off (Mac default).</summary>
+    public string InputSharing { get; set; } = "off";
+    /// <summary>The screen edge input leaves by in edge mode: 0 right, 1 left, 2 top, 3 bottom.</summary>
+    public int InputSide { get; set; }
+    /// <summary>While the stream is full screen on the receiver, the right or left edge switches input too.</summary>
+    public bool InputFullScreenEdge { get; set; }
+    public int InputFullScreenSide { get; set; }
+    /// <summary>The wheel's direction flipped while input is on the receiver: up/down (default on, a Mac's own feel) and left/right.</summary>
+    public bool InputReverseWheel { get; set; } = true;
+    public bool InputReverseHWheel { get; set; }
+    /// <summary>The Hangul key / Caps Lock go to the receiver as Shift+Space, which is how a Mac switches a Korean input source.</summary>
+    public bool InputHangulKey { get; set; } = true;
+    public bool InputCapsKey { get; set; } = true;
+    /// <summary>A short notice on the receiver as input moves.</summary>
+    public bool InputNotice { get; set; }
+    /// <summary>The receiver's stream comes to the front whenever input leaves the receiver.</summary>
+    public bool InputRaiseStream { get; set; }
+    /// <summary>The hotkey's HID usage and modifier bits; 0 usage = the default, Alt+Z.</summary>
+    public int InputHotkeyUsage { get; set; }
+    public int InputHotkeyModifiers { get; set; }
+
     private static string Dir => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AfterscreenSender");
     public static string StoreDir => Dir;

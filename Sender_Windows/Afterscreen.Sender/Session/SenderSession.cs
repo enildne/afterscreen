@@ -25,6 +25,8 @@ public sealed class SenderSnapshot
     public double? CapacityGbps { get; set; }
     public string? PairingName { get; set; }
     public int FramesSent { get; set; }
+    /// <summary>The picture is off; the connection and the keyboard and mouse sharing go on (Mac <c>inputOnly</c>).</summary>
+    public bool InputOnly { get; set; }
     /// <summary>Receiver Bye.relink — Program should open a fresh session.</summary>
     public bool WantRelink { get; set; }
     /// <summary>Latest once-a-second stats (also sent to the receiver); null before streaming.</summary>
@@ -71,10 +73,14 @@ public sealed partial class SenderSession : IDisposable
 
     private Connection? _conn;
     private Connection? _cursorConn;
+    private byte[]? _cursorKey;
     private CursorTracker? _cursor;
     private Welcome? _pendingWelcome;
     private (byte[] Session, byte[] Key, Pairing.Transcript Transcript)? _pendingPair;
     private CancellationTokenSource? _streamCts;
+    private Task? _streamTask;
+    // The picture comes back in a live session: the cursor channel and the input stay as they are
+    private volatile bool _resuming;
     private CancellationTokenSource? _keepaliveCts;
     private uint _frameIndex;
     private int _probeFinished; // 0 → 1 once; ProbeResult vs timeout
@@ -104,6 +110,13 @@ public sealed partial class SenderSession : IDisposable
     public string? PeerName { get; set; }
     /// <summary>Mac <c>disowned</c>: next Hello asks the receiver to pair with a code again.</summary>
     private static readonly HashSet<string> Disowned = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Asks the receiver to pair with a code again on the next Hello (dev: AFTERSCREEN_REPAIR=1). Input sharing needs it
+    /// when the receiver only trusts a proven pairing key or a cable.</summary>
+    public static void Disown(string receiverId)
+    {
+        if (!string.IsNullOrEmpty(receiverId)) Disowned.Add(receiverId);
+    }
 
     public SenderSession(string host, int port, string senderId, IPairingStore store, LinkKind linkKind = LinkKind.wifi)
     {
@@ -296,12 +309,21 @@ public sealed partial class SenderSession : IDisposable
                 // Unreadable, as from a newer receiver: no edits offered
                 try { Snapshot.ReceiverOptions = JsonWire.Decode<ReceiverOptions>(msg.Payload); }
                 catch (Exception ex) { Snapshot.ReceiverOptions = null; Console.WriteLine("[receiver] options unreadable: " + ex.Message); }
+                ApplyInput(); // the presentation says whether the stream is full screen
                 Console.WriteLine($"[receiver] options editable={Snapshot.ReceiverOptions?.Editable} hud={Snapshot.ReceiverOptions?.Hud} screens={Snapshot.ReceiverOptions?.Screens.Count}");
                 Publish();
                 return;
             case MessageType.KeyRequest:
                 // StreamLoop picks this up on the next video encode.
                 _wantKeyframe = true;
+                return;
+            case MessageType.StreamRequest:
+                // The receiver's menu: payload u8, 0 input only, 1 show the picture; the sender may refuse
+                if (Snapshot.Peer is not null && msg.Payload.Length > 0)
+                {
+                    if (msg.Payload[0] != 0) ResumeStream();
+                    else PauseStream();
+                }
                 return;
         }
     }
@@ -392,6 +414,12 @@ public sealed partial class SenderSession : IDisposable
     {
         // Keepalive through probe + first heavy encode frames (receiver idle timeout ~4s).
         StartKeepalive();
+        StartProbe();
+    }
+
+    /// <summary>The link measurement that comes before the config: at the start, and again when the picture comes back.</summary>
+    private void StartProbe()
+    {
         // Cursor channel after Config — opening it during probe raced the receiver's
         // offerChannel/giveWay path ("송신기가 다시 연결했습니다") on fast reconnects.
         _probeFinished = 0;
@@ -484,12 +512,22 @@ public sealed partial class SenderSession : IDisposable
         }
         try
         {
+            var hello = BuildChannelHello(token, out var channelKey);
             var c = await Connection.ConnectAsync(_host, _port, TimeSpan.FromSeconds(3)).ConfigureAwait(false);
             // First message on this socket must be cursorChannel (not Hello).
-            c.Send(new Message(MessageType.CursorChannel, 0, ChannelWire.Encode(token)));
-            c.OnClose = _ => { if (ReferenceEquals(_cursorConn, c)) _cursorConn = null; };
+            c.Send(new Message(MessageType.CursorChannel, 0, hello.Encode()));
+            c.OnMessage = m => _input?.Receive(m);
+            c.OnClose = _ =>
+            {
+                if (!ReferenceEquals(_cursorConn, c)) return;
+                _cursorConn = null;
+                _cursorKey = null;
+                OnCursorLink(null, null);
+            };
             c.Start();
+            _cursorKey = channelKey;
             _cursorConn = c;
+            OnCursorLink(c, channelKey);
             Console.WriteLine("[cursor] channel open");
             // Mac: sound waits for the cursor channel so audio never queues behind frames.
             if (Sound) StartSound();
@@ -499,6 +537,8 @@ public sealed partial class SenderSession : IDisposable
             // Audio stays off the main link (would starve video). Cursor/video use main.
             Console.WriteLine("[cursor] channel failed: " + ex.Message);
             _cursorConn = null;
+            _cursorKey = null;
+            OnCursorLink(null, null);
             if (Sound) StartSound();
         }
     }
@@ -549,11 +589,21 @@ public sealed partial class SenderSession : IDisposable
         SendDeband();
         StartBrightnessFollow();
         StartRouteWatch();
-        _ = OpenCursorChannelAsync(welcome.ChannelToken);
-        // Sound starts once the cursor channel is up (or after that attempt fails).
+        if (_resuming)
+        {
+            // The cursor channel and the input stayed through input only: only the sound needs starting again
+            _resuming = false;
+            if (Sound) StartSound();
+        }
+        else
+        {
+            StartInput(welcome);
+            _ = OpenCursorChannelAsync(welcome.ChannelToken);
+            // Sound starts once the cursor channel is up (or after that attempt fails).
+        }
 
         _streamCts = new CancellationTokenSource();
-        _ = Task.Run(() =>
+        _streamTask = Task.Run(() =>
         {
             if (MacTilesEnabled)
                 StreamLoopMac(pipeline, _streamCts.Token);
@@ -1481,8 +1531,10 @@ public sealed partial class SenderSession : IDisposable
         try { _streamCts?.Cancel(); } catch { /* ignore */ }
         try { _cursor?.Dispose(); } catch { /* ignore */ }
         _cursor = null;
+        StopInput();
         try { _cursorConn?.Dispose(); } catch { /* ignore */ }
         _cursorConn = null;
+        _cursorKey = null;
         try { _conn?.Send(JsonWire.Message(MessageType.Bye, new Bye { Reason = reason })); } catch { /* ignore */ }
         try { _conn?.Dispose(); } catch { /* ignore */ }
         _conn = null;

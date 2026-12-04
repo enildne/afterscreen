@@ -28,6 +28,23 @@ public sealed class FakeReceiver : IDisposable
     public string State { get; private set; } = "listening";
     /// <summary>When true, Welcome has no Auth (cable-style open session) so handover uses the token-only secret.</summary>
     public bool OpenAdmission { get; set; }
+    /// <summary>When true, Welcome says the receiver plays input (inputInjection).</summary>
+    public bool OffersInput { get; set; }
+    /// <summary>Cursor channels that opened with a valid proof, and those whose proof failed.</summary>
+    public int ChannelProofs { get; private set; }
+    public int ChannelProofFailures { get; private set; }
+    /// <summary>Signed input that opened, and input dropped (no key, bad tag, old counter).</summary>
+    public int InputDropped { get; private set; }
+
+    private readonly object _inputLock = new();
+    private readonly List<InputEvent> _inputEvents = new();
+    private readonly List<InputControl> _inputControls = new();
+
+    /// <summary>The input events received so far, in order.</summary>
+    public IReadOnlyList<InputEvent> InputEvents { get { lock (_inputLock) return _inputEvents.ToList(); } }
+
+    /// <summary>The input controls received so far, in order.</summary>
+    public IReadOnlyList<InputControl> InputControls { get { lock (_inputLock) return _inputControls.ToList(); } }
 
     public FakeReceiver(int port = 0, IPairingStore? store = null)
     {
@@ -77,6 +94,8 @@ public sealed class FakeReceiver : IDisposable
             Pairing.Transcript? transcript = null;
             long probeBytes = 0;
             var probeWatch = System.Diagnostics.Stopwatch.StartNew();
+            InputAuth.Opener? opener = null;
+            InputAuth.Sealer? sealer = null;
 
             while (true)
             {
@@ -87,9 +106,47 @@ public sealed class FakeReceiver : IDisposable
                 switch (msg.Value.Type)
                 {
                     case MessageType.CursorChannel:
+                    {
                         // Second TCP from the sender (cursor/audio); stay up and ignore later payloads.
                         State = "cursor-channel";
+                        var hello2 = ChannelHello.Decode(msg.Value.Payload);
+                        if (hello2.SenderNonce is { } nonce && hello2.Proof is { } proof)
+                        {
+                            var secret = Handover.Secret(_handoverKey, _handoverToken);
+                            if (Pairing.Matches(proof, InputAuth.ChannelProof(secret, hello2.Token, nonce)))
+                            {
+                                var key = InputAuth.ChannelKey(secret, nonce);
+                                opener = new InputAuth.Opener(key, InputAuth.Direction.SenderToReceiver);
+                                sealer = new InputAuth.Sealer(key, InputAuth.Direction.ReceiverToSender);
+                                ChannelProofs++;
+                            }
+                            else
+                            {
+                                ChannelProofFailures++;
+                            }
+                        }
                         break;
+                    }
+                    case MessageType.InputEvent:
+                    case MessageType.InputControl:
+                    {
+                        // Signed input: dropped without a proven channel, with a bad tag or with an old counter
+                        var payload = opener?.Open(msg.Value.Type, msg.Value.Payload);
+                        if (payload is null) { InputDropped++; break; }
+                        try
+                        {
+                            lock (_inputLock)
+                            {
+                                if (msg.Value.Type == MessageType.InputEvent) _inputEvents.Add(InputWire.DecodeEvent(payload));
+                                else _inputControls.Add(InputWire.DecodeControl(payload));
+                            }
+                            // The receiver answers each keepalive with one of its own
+                            if (msg.Value.Type == MessageType.InputControl && InputWire.DecodeControl(payload) is InputControl.Keepalive && sealer is not null)
+                                Write(stream, new Message(MessageType.InputControl, 0, sealer.Seal(MessageType.InputControl, InputWire.Encode(new InputControl.Keepalive()))!));
+                        }
+                        catch (FramingException) { InputDropped++; }
+                        break;
+                    }
                     case MessageType.Handover:
                     {
                         // Second TCP taking over a running session (Mac offerChannel handover path).
@@ -174,6 +231,7 @@ public sealed class FakeReceiver : IDisposable
                             HandoverToken = _handoverToken,
                             RefreshHz = 60,
                             AppVersion = "0.0-fake",
+                            InputInjection = OffersInput ? true : null,
                         };
                         Write(stream, JsonWire.Message(MessageType.Welcome, welcome));
                         if (auth is null) { State = "admitted"; }
