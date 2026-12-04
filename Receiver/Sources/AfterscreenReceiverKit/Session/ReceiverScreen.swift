@@ -10,6 +10,24 @@ public final class ReceiverScreen: StreamDisplay {
     public var onRelinkTimeout: (() -> Void)?
     /// Main queue: Settings… from the stream's right-click menu
     public var onSettingsRequest: (() -> Void)?
+    /// Main queue: the sender's keyboard and mouse play on this Mac
+    /// The ring shows then; else only the sender's pointer is on the picture
+    public var inputHere = false {
+        didSet { window.inputHere = inputHere }
+    }
+    /// Main queue: this Mac's pointer ring over the stream
+    public var pointerRing: Bool {
+        get { window.pointerRing }
+        set { window.pointerRing = newValue }
+    }
+    /// Main queue: a click on the stream window
+    public var onWindowClick: (() -> Void)? {
+        didSet { window.onWindowClick = onWindowClick }
+    }
+    /// Main queue: Return the keyboard and mouse… from the stream's menu
+    public var onReturnInput: (() -> Void)? {
+        didSet { window.onReturnInput = onReturnInput }
+    }
     var hudContent: (() -> HUDContent?)? {
         didSet { window.hudContent = hudContent }
     }

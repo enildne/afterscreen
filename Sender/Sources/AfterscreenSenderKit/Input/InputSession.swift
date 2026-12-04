@@ -1,0 +1,159 @@
+import CoreGraphics
+import Foundation
+import AfterscreenCore
+
+/// Why input sharing is not running
+public enum InputStatus: Equatable {
+    /// Off in settings
+    case off
+    /// This Mac lacks these permissions
+    case needsPermission([String])
+    /// The receiver did not offer to play input: older, switched off, or without its permission
+    case receiverRefuses
+    /// Waiting for the second connection
+    case connecting
+    case here
+    case onReceiver
+}
+
+/// One session's input sharing: the tap, the router, the link to the receiver
+/// Main queue only
+final class InputSession {
+    /// The cursor channel; nil while it is down
+    var link: Connection? {
+        didSet {
+            guard link !== oldValue else { return }
+            router.available = link != nil && receiverPlays && capture.isRunning
+            refresh()
+        }
+    }
+    var onStatus: ((InputStatus) -> Void)?
+
+    let router = InputRouter()
+    private let capture: InputCapturing = InputCapture()
+    /// This Mac's pointer while the receiver has input
+    private var pinned: CGPoint?
+    private var timer: Timer?
+    private let receiverPlays: Bool
+    private let virtualDisplays: () -> [CGDirectDisplayID]
+    private(set) var status = InputStatus.off
+
+    /// `receiverPlays`: the welcome's `inputInjection`
+    init(mode: InputSharingMode, hotkey: InputHotkey, side: InputSide, receiverPlays: Bool, virtualDisplays: @escaping () -> [CGDirectDisplayID]) {
+        self.receiverPlays = receiverPlays
+        self.virtualDisplays = virtualDisplays
+        router.hotkey = hotkey
+        router.side = side
+        router.mode = mode
+        router.sendEvent = { [weak self] in self?.link?.send(Message(type: .inputEvent, payload: InputWire.encode($0))) }
+        router.sendControl = { [weak self] in self?.link?.send(Message(type: .inputControl, payload: InputWire.encode($0))) }
+        router.warp = { CGWarpMouseCursorPosition($0) }
+        router.onPlace = { [weak self] place in
+            // Holding back mouse events does not stop the pointer: the system moves it from the raw device
+            // Apart from the pointer, the receiver has the mouse; events still carry their deltas
+            CGAssociateMouseAndMouseCursorPosition(place == .local ? 1 : 0)
+            // Where the pointer stays: put back after every move, in case dissociating is not enough
+            self?.pinned = place == .remote ? CGEvent(source: nil)?.location : nil
+            self?.refresh()
+        }
+        capture.handler = { [weak self] event, location in
+            guard let self = self else { return .pass }
+            let verdict = self.router.handle(event, at: location)
+            if verdict == .swallow, self.router.place == .remote, case .move = event, let p = self.pinned {
+                CGWarpMouseCursorPosition(p)
+            }
+            return verdict
+        }
+        capture.onDisabled = { [weak self] in
+            self?.router.returnToLocal(notify: true)
+            // Ups may have been lost with the tap
+            self?.router.forgetLocalPresses()
+        }
+    }
+
+    deinit { stop() }
+
+    func start() {
+        refreshGeometry()
+        if timer == nil {
+            // Common modes: a menu being tracked must not stop the keepalive
+            let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+                self?.router.tick()
+                self?.recheck()
+            }
+            RunLoop.main.add(t, forMode: .common)
+            timer = t
+        }
+        attach()
+        refresh()
+    }
+
+    /// Starts the tap once the mode, receiver and permissions allow
+    private func attach() {
+        guard router.mode != .off, receiverPlays, !capture.isRunning, InputPermissions.granted, capture.start() else { return }
+        router.available = link != nil
+    }
+
+    func stop() {
+        router.returnToLocal(notify: link != nil)
+        router.available = false
+        CGAssociateMouseAndMouseCursorPosition(1)
+        timer?.invalidate()
+        timer = nil
+        capture.stop()
+    }
+
+    func update(mode: InputSharingMode, hotkey: InputHotkey, side: InputSide) {
+        router.hotkey = hotkey
+        router.side = side
+        router.mode = mode
+        refreshGeometry()
+        // Off: nothing is tapped, and no input waits on this app
+        if mode == .off { capture.stop() }
+        attach()
+        refresh()
+    }
+
+    func receive(_ m: Message) {
+        guard m.type == .inputControl, let control = try? InputWire.decodeControl(m.payload) else { return }
+        router.receive(control)
+    }
+
+    /// Permissions given or taken away while it runs, or a screen change
+    private func recheck() {
+        guard capture.isRunning else {
+            attach()
+            return refresh()
+        }
+        if !InputPermissions.granted {
+            router.returnToLocal(notify: true)
+            router.available = false
+            capture.stop()
+            refresh()
+        } else if router.place == .local {
+            refreshGeometry()
+        }
+    }
+
+    private func refreshGeometry() {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(16, &ids, &count) == .success else { return }
+        let virtual = Set(virtualDisplays())
+        let all = ids.prefix(Int(count))
+        router.edge = InputEdge.at(router.side, physical: all.filter { !virtual.contains($0) }.map { CGDisplayBounds($0) },
+                                   virtual: all.filter { virtual.contains($0) }.map { CGDisplayBounds($0) })
+    }
+
+    private func refresh() {
+        let next: InputStatus
+        if router.mode == .off { next = .off }
+        else if !receiverPlays { next = .receiverRefuses }
+        else if !InputPermissions.granted { next = .needsPermission(InputPermissions.missing) }
+        else if link == nil || !capture.isRunning { next = .connecting }
+        else { next = router.place == .remote ? .onReceiver : .here }
+        guard next != status else { return }
+        status = next
+        onStatus?(next)
+    }
+}

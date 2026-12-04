@@ -123,9 +123,54 @@ struct ReceiverSettingsView: View {
                     .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                 ShutdownPermission().padding(.top, 6)
             }
+            InputPermission(settings: settings)
         }
         .padding(20)
         .frame(width: 420, alignment: .leading)
+    }
+}
+
+/// Consent for a sender's keyboard and mouse to play on this Mac
+/// Needs Accessibility permission; a sender with a proven pairing or a cable only
+private struct InputPermission: View {
+    @ObservedObject var settings: ReceiverSettings
+    /// Re-read on appear and on return from System Settings
+    @State private var granted = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(L10n.t("Keyboard and mouse from the sender", "송신기의 키보드·마우스")).font(.headline)
+            Toggle(L10n.t("Let a paired sender type and point on \(ComputerName.current)", "페어링한 송신기가 \(ComputerName.current)을(를) 조작하도록 허용"),
+                   isOn: Binding(get: { settings.allowInput }, set: { on in
+                       settings.allowInput = on
+                       if on, !InputPlayPermission.granted { InputPlayPermission.request() }
+                       refresh()
+                   }))
+            if settings.allowInput && !granted {
+                HStack {
+                    Text(L10n.t("Needs Accessibility permission.", "손쉬운 사용 권한이 필요합니다."))
+                    Spacer()
+                    Button(L10n.t("Open Settings…", "설정 열기…")) { InputPlayPermission.openSettings() }
+                }
+                .font(.caption).foregroundColor(.red)
+            }
+            if settings.allowInput {
+                Toggle(L10n.t("Reverse the sender's mouse wheel here", "송신기의 마우스 휠 방향을 여기서 뒤집기"), isOn: $settings.reverseWheel)
+                Toggle(L10n.t("Reverse the sender's trackpad scrolling here", "송신기의 트랙패드 스크롤 방향을 여기서 뒤집기"), isOn: $settings.reverseTrackpad)
+                Text(L10n.t("For a scroll reverser on both Macs: the sender's own scrolling is flipped there and again here. Turn these on if scrolling runs the other way on \(ComputerName.current).",
+                            "두 Mac에 스크롤 반전 앱이 있으면 송신기에서 한 번, 여기서 한 번 뒤집혀 방향이 반대가 됩니다. \(ComputerName.current)에서 스크롤이 반대로 움직이면 켜세요."))
+                    .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Text(L10n.t("The sender chooses how input switches in its settings. Without the permission, or with this off, the sender cannot share its keyboard and mouse. The sender's hotkey, a click on the stream window and Return… in its menu bring input back.",
+                        "입력 전환 방식은 송신기 설정에서 고릅니다. 이 설정을 끄거나 권한이 없으면 송신기가 키보드·마우스를 공유할 수 없습니다. 송신기의 단축키, 스트림 창 클릭, 창 메뉴의 되돌리기로 입력이 송신기로 돌아갑니다."))
+                .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .onAppear(perform: refresh)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
+    }
+
+    private func refresh() {
+        granted = InputPlayPermission.granted
     }
 }
 

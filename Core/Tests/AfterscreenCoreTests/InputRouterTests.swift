@@ -1,0 +1,329 @@
+import XCTest
+@testable import AfterscreenCore
+
+final class InputRouterTests: XCTestCase {
+    private var events: [InputEvent] = []
+    private var controls: [InputControl] = []
+    private var warps: [CGPoint] = []
+
+    private let geometry = InputEdge(side: .right, line: 1000, start: 0, length: 800)
+
+    private func router(_ mode: InputSharingMode) -> InputRouter {
+        events = []
+        controls = []
+        warps = []
+        let r = InputRouter()
+        r.edge = geometry
+        r.sendEvent = { [unowned self] in events.append($0) }
+        r.sendControl = { [unowned self] in controls.append($0) }
+        r.warp = { [unowned self] in warps.append($0) }
+        r.available = true
+        r.mode = mode
+        controls = []
+        return r
+    }
+
+    private func key(_ usage: UInt16, _ down: Bool, flags: UInt8 = 0, rep: Bool = false) -> InputEvent {
+        .key(usage: usage, down: down, modifiers: flags, autorepeat: rep)
+    }
+
+    private let optionDown: UInt8 = InputModifiers.alt
+
+    func testEdgePushEntersWithPositionAndSwallows() {
+        let r = router(.edge)
+        XCTAssertEqual(r.handle(.move(dx: 5, dy: 0), at: CGPoint(x: 500, y: 100)), .pass)
+        XCTAssertEqual(r.handle(.move(dx: 5, dy: 0), at: CGPoint(x: 999, y: 200)), .swallow)
+        XCTAssertEqual(r.place, .remote)
+        XCTAssertEqual(controls, [.enter(y: 0.25, reason: .edge, modifiers: 0)])
+    }
+
+    func testEdgeIgnoresLeftwardDraggingAndOtherEdges() {
+        let r = router(.edge)
+        XCTAssertEqual(r.handle(.move(dx: -5, dy: 0), at: CGPoint(x: 999, y: 200)), .pass)
+        XCTAssertEqual(r.handle(.move(dx: 5, dy: 0), at: CGPoint(x: 999, y: 900)), .pass)
+        _ = r.handle(.button(button: 0, down: true, clickCount: 1), at: .zero)
+        XCTAssertEqual(r.handle(.move(dx: 5, dy: 0), at: CGPoint(x: 999, y: 200)), .pass, "a drag stays on this Mac")
+        XCTAssertEqual(r.place, .local)
+    }
+
+    func testHotkeyOnlyInHotkeyMode() {
+        let edge = router(.edge)
+        XCTAssertEqual(edge.handle(key(0x1D, true, flags: optionDown), at: .zero), .pass)
+        XCTAssertEqual(edge.place, .local)
+        let r = router(.hotkey)
+        XCTAssertEqual(r.handle(key(0x1D, true, flags: optionDown), at: .zero), .swallow)
+        XCTAssertEqual(r.place, .remote)
+        XCTAssertEqual(controls, [.enter(y: nil, reason: .hotkey, modifiers: 0)])
+    }
+
+    func testHotkeyIgnoresOtherModifiersAndRepeat() {
+        let r = router(.hotkey)
+        XCTAssertEqual(r.handle(key(0x1D, true, flags: optionDown | InputModifiers.shift), at: .zero), .pass)
+        XCTAssertEqual(r.handle(key(0x1D, true, flags: 0), at: .zero), .pass)
+        XCTAssertEqual(r.place, .local)
+    }
+
+    func testKeysForwardedWithoutTheHotkeyModifierAndHeldKeysReleased() {
+        let r = router(.hotkey)
+        _ = r.handle(.modifiers(optionDown), at: .zero)
+        _ = r.handle(key(0x1D, true, flags: optionDown), at: .zero)
+        XCTAssertEqual(r.handle(key(0x1D, false, flags: optionDown), at: .zero), .swallow, "the hotkey's own up stays here")
+        XCTAssertEqual(r.handle(key(4, true, flags: optionDown), at: .zero), .swallow)
+        XCTAssertEqual(events, [.key(usage: 4, down: true, modifiers: 0, autorepeat: false)],
+                       "Option, held for the hotkey, is hidden until released")
+        // Option let go, pressed again: now it counts
+        _ = r.handle(.modifiers(0), at: .zero)
+        _ = r.handle(.modifiers(optionDown), at: .zero)
+        XCTAssertEqual(events.last, .modifiers(optionDown))
+        XCTAssertEqual(r.handle(key(4, false), at: .zero), .swallow)
+    }
+
+    func testKeyHeldBeforeTheSwitchHasItsUpHere() {
+        let r = router(.hotkey)
+        _ = r.handle(key(0x0B, true, flags: InputModifiers.shift), at: .zero)
+        _ = r.handle(key(0x1D, true, flags: optionDown), at: .zero)
+        XCTAssertEqual(r.handle(key(0x0B, false), at: .zero), .pass)
+        XCTAssertTrue(events.isEmpty)
+    }
+
+    func testReceiverLeaveReturnsAndPlacesThePointer() {
+        let r = router(.edge)
+        _ = r.handle(.move(dx: 5, dy: 0), at: CGPoint(x: 999, y: 200))
+        _ = r.handle(key(4, true), at: .zero)
+        _ = r.handle(.button(button: 0, down: true, clickCount: 1), at: .zero)
+        r.receive(.leave(y: 0.5, reason: .edge))
+        XCTAssertEqual(r.place, .local)
+        XCTAssertEqual(warps.count, 1)
+        XCTAssertEqual(warps[0].x, 998)
+        XCTAssertEqual(warps[0].y, 399.5, accuracy: 0.01)
+        XCTAssertFalse(controls.contains(.release), "the receiver ended it: it lifted its own")
+        // Ups of what the receiver held are not for this Mac
+        XCTAssertEqual(r.handle(key(4, false), at: .zero), .swallow)
+        XCTAssertEqual(r.handle(.button(button: 0, down: false, clickCount: 1), at: .zero), .swallow)
+        XCTAssertEqual(r.handle(key(4, false), at: .zero), .pass)
+    }
+
+    func testHotkeyBringsInputBackAndReleases() {
+        let r = router(.hotkey)
+        _ = r.handle(key(0x1D, true, flags: optionDown), at: .zero)
+        _ = r.handle(key(0x1D, false, flags: optionDown), at: .zero)
+        _ = r.handle(key(4, true), at: .zero)
+        XCTAssertEqual(r.handle(key(0x1D, true, flags: optionDown), at: .zero), .swallow)
+        XCTAssertEqual(r.place, .local)
+        XCTAssertEqual(controls.last, .release)
+        XCTAssertTrue(warps.isEmpty)
+    }
+
+    func testEdgeModeAlsoReturnsByHotkey() {
+        let r = router(.edge)
+        _ = r.handle(.move(dx: 5, dy: 0), at: CGPoint(x: 999, y: 200))
+        XCTAssertEqual(r.handle(key(0x1D, true, flags: optionDown), at: .zero), .swallow)
+        XCTAssertEqual(r.place, .local)
+        XCTAssertEqual(controls.last, .release)
+    }
+
+    func testLosingTheChannelOrTurningOffReturns() {
+        let r = router(.edge)
+        _ = r.handle(.move(dx: 5, dy: 0), at: CGPoint(x: 999, y: 200))
+        r.available = false
+        XCTAssertEqual(r.place, .local)
+        XCTAssertFalse(controls.contains(.release), "no channel to tell")
+        r.available = true
+        _ = r.handle(.move(dx: 5, dy: 0), at: CGPoint(x: 999, y: 200))
+        r.mode = .off
+        XCTAssertEqual(r.place, .local)
+        XCTAssertEqual(controls.last, .mode(0, side: .right))
+        XCTAssertTrue(controls.contains(.release))
+    }
+
+    func testOffAndUnavailablePassEverything() {
+        let off = router(.off)
+        XCTAssertEqual(off.handle(.move(dx: 5, dy: 0), at: CGPoint(x: 999, y: 200)), .pass)
+        let r = router(.edge)
+        r.available = false
+        XCTAssertEqual(r.handle(.move(dx: 5, dy: 0), at: CGPoint(x: 999, y: 200)), .pass)
+    }
+
+    func testKeepaliveOnlyWhileRemote() {
+        let r = router(.edge)
+        r.tick()
+        XCTAssertTrue(controls.isEmpty)
+        _ = r.handle(.move(dx: 5, dy: 0), at: CGPoint(x: 999, y: 200))
+        r.tick()
+        XCTAssertEqual(controls.last, .keepalive)
+    }
+
+    func testMouseAndScrollForwardedWhileRemote() {
+        let r = router(.hotkey)
+        _ = r.handle(key(0x1D, true, flags: optionDown), at: .zero)
+        XCTAssertEqual(r.handle(.move(dx: 2, dy: -1), at: .zero), .swallow)
+        XCTAssertEqual(r.handle(.scroll(dx: 0, dy: 3, continuous: true), at: .zero), .swallow)
+        XCTAssertEqual(r.handle(.button(button: 1, down: true, clickCount: 1), at: .zero), .swallow)
+        XCTAssertEqual(events, [.move(dx: 2, dy: -1), .scroll(dx: 0, dy: 3, continuous: true), .button(button: 1, down: true, clickCount: 1)])
+    }
+
+    func testEdgeGeometryPerSide() {
+        let a = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        let b = CGRect(x: 1000, y: 0, width: 600, height: 800)
+        // Physical screens only: a virtual display off to the left does not matter at the right
+        XCTAssertEqual(InputEdge.at(.right, physical: [a], virtual: [CGRect(x: -500, y: 0, width: 500, height: 800)])?.line, 1000)
+        // A virtual display past the physical edge blocks it: the outer edge counts
+        XCTAssertEqual(InputEdge.at(.right, physical: [a], virtual: [b])?.line, 1600)
+        XCTAssertEqual(InputEdge.at(.right, physical: [], virtual: [b])?.line, 1600)
+        XCTAssertNil(InputEdge.at(.right, physical: [], virtual: []))
+        let g = InputEdge.at(.right, physical: [a, CGRect(x: 1000, y: 100, width: 500, height: 400)], virtual: [])
+        XCTAssertEqual(g?.start, 100)
+        XCTAssertEqual(g?.length, 400)
+        // Left, with a virtual display on that side
+        XCTAssertEqual(InputEdge.at(.left, physical: [a], virtual: [CGRect(x: -500, y: 0, width: 500, height: 800)])?.line, -500)
+        XCTAssertEqual(InputEdge.at(.left, physical: [a], virtual: [b])?.line, 0)
+        // Top and bottom run across
+        let above = CGRect(x: 200, y: -600, width: 800, height: 600)
+        let t = InputEdge.at(.top, physical: [a, above], virtual: [])
+        XCTAssertEqual(t?.line, -600)
+        XCTAssertEqual(t?.start, 200)
+        XCTAssertEqual(t?.length, 800)
+        XCTAssertEqual(InputEdge.at(.bottom, physical: [a], virtual: [CGRect(x: 0, y: 800, width: 1000, height: 300)])?.line, 1100)
+        XCTAssertEqual(InputEdge.at(.bottom, physical: [a], virtual: [])?.line, 800)
+    }
+
+    func testPushingPerSideAndDiagonals() {
+        func edge(_ s: InputSide) -> InputEdge { InputEdge(side: s, line: s == .right || s == .bottom ? 1000 : 0, start: 0, length: 1000) }
+        let right = edge(.right), left = edge(.left), top = edge(.top), bottom = edge(.bottom)
+        XCTAssertTrue(right.isPushing(at: CGPoint(x: 999, y: 500), dx: 4, dy: 0))
+        XCTAssertFalse(right.isPushing(at: CGPoint(x: 999, y: 500), dx: -4, dy: 0))
+        XCTAssertFalse(right.isPushing(at: CGPoint(x: 900, y: 500), dx: 4, dy: 0), "not at the edge")
+        XCTAssertTrue(left.isPushing(at: CGPoint(x: 0, y: 500), dx: -4, dy: 0))
+        XCTAssertFalse(left.isPushing(at: CGPoint(x: 0, y: 500), dx: 4, dy: 0))
+        XCTAssertTrue(top.isPushing(at: CGPoint(x: 500, y: 0), dx: 0, dy: -4))
+        XCTAssertFalse(top.isPushing(at: CGPoint(x: 500, y: 0), dx: 0, dy: 4))
+        XCTAssertTrue(bottom.isPushing(at: CGPoint(x: 500, y: 999), dx: 0, dy: 4))
+        XCTAssertFalse(bottom.isPushing(at: CGPoint(x: 500, y: 999), dx: 0, dy: -4))
+        // Diagonals: only the outward part counts, the other part does not matter
+        XCTAssertTrue(right.isPushing(at: CGPoint(x: 999, y: 500), dx: 4, dy: -9))
+        XCTAssertTrue(top.isPushing(at: CGPoint(x: 500, y: 0), dx: 9, dy: -1))
+        XCTAssertFalse(top.isPushing(at: CGPoint(x: 500, y: 0), dx: -9, dy: 0), "sliding along the edge")
+        XCTAssertFalse(bottom.isPushing(at: CGPoint(x: 500, y: 999), dx: 9, dy: 0))
+        // Corners: the corner point belongs to both edges, but only the chosen side counts
+        XCTAssertTrue(right.isPushing(at: CGPoint(x: 999, y: 0), dx: 3, dy: -3))
+        XCTAssertTrue(right.isPushing(at: CGPoint(x: 999, y: 999), dx: 3, dy: 3))
+        XCTAssertFalse(right.isPushing(at: CGPoint(x: 999, y: 1000), dx: 3, dy: 3), "past the end of the edge")
+        XCTAssertFalse(right.isPushing(at: CGPoint(x: 999, y: -1), dx: 3, dy: 0))
+        XCTAssertFalse(top.isPushing(at: CGPoint(x: 999, y: 0), dx: 3, dy: 0), "right-hand corner, pushing right")
+        XCTAssertTrue(top.isPushing(at: CGPoint(x: 999, y: 0), dx: 3, dy: -3))
+    }
+
+    func testFractionAndPointPerSide() {
+        let h = InputEdge(side: .right, line: 1000, start: 100, length: 400)
+        XCTAssertEqual(h.fraction(at: CGPoint(x: 999, y: 300)), 0.5, accuracy: 0.001)
+        XCTAssertEqual(h.fraction(at: CGPoint(x: 999, y: 9000)), 1)
+        let t = InputEdge(side: .top, line: 0, start: 200, length: 800)
+        XCTAssertEqual(t.fraction(at: CGPoint(x: 600, y: 0)), 0.5, accuracy: 0.001)
+        XCTAssertEqual(t.point(fraction: 0), CGPoint(x: 200, y: 2))
+        XCTAssertEqual(InputEdge(side: .bottom, line: 800, start: 0, length: 1000).point(fraction: 1), CGPoint(x: 999, y: 798))
+        XCTAssertEqual(InputEdge(side: .left, line: 0, start: 0, length: 800).point(fraction: 0.5).x, 2)
+        XCTAssertEqual(InputSide.allCases.map { $0.opposite.opposite }, InputSide.allCases)
+    }
+
+    func testRouterUsesOnlyTheChosenSide() {
+        let r = router(.edge)
+        r.edge = InputEdge(side: .top, line: 0, start: 0, length: 1000)
+        // The router's side is still right: a push on the top edge does nothing
+        XCTAssertEqual(r.handle(.move(dx: 0, dy: -5), at: CGPoint(x: 500, y: 0)), .pass)
+        r.side = .top
+        XCTAssertEqual(controls.last, .mode(1, side: .top))
+        XCTAssertEqual(r.handle(.move(dx: 0, dy: -5), at: CGPoint(x: 250, y: 0)), .swallow)
+        XCTAssertEqual(controls.last, .enter(y: 0.25, reason: .edge, modifiers: 0))
+    }
+
+    func testChangingTheSideWhileRemoteReturns() {
+        let r = router(.edge)
+        _ = r.handle(.move(dx: 5, dy: 0), at: CGPoint(x: 999, y: 200))
+        XCTAssertEqual(r.place, .remote)
+        r.side = .left
+        XCTAssertEqual(r.place, .local)
+        XCTAssertTrue(controls.contains(.release))
+        XCTAssertEqual(controls.last, .mode(1, side: .left))
+    }
+
+    func testUnnamedKeyIsHeldBackOnlyWhileRemote() {
+        let r = router(.hotkey)
+        XCTAssertEqual(r.handle(key(0, true), at: .zero), .pass)
+        _ = r.handle(key(0x1D, true, flags: optionDown), at: .zero)
+        XCTAssertEqual(r.handle(key(0, true), at: .zero), .swallow)
+        XCTAssertTrue(events.isEmpty, "nothing to send for it")
+    }
+
+    func testCapsLockIsNotHidden() {
+        let r = router(.hotkey)
+        _ = r.handle(.modifiers(optionDown | InputModifiers.capsLock), at: .zero)
+        _ = r.handle(key(0x1D, true, flags: optionDown | InputModifiers.capsLock), at: .zero)
+        _ = r.handle(key(4, true, flags: optionDown | InputModifiers.capsLock), at: .zero)
+        XCTAssertEqual(events, [.key(usage: 4, down: true, modifiers: InputModifiers.capsLock, autorepeat: false)])
+    }
+
+    func testHotkeyLabelAndClamping() {
+        XCTAssertEqual(InputHotkey.standard.label, "⌥Z")
+        XCTAssertEqual(InputHotkey(usage: 4, modifiers: InputModifiers.meta | InputModifiers.shift | InputModifiers.capsLock).label, "⇧⌘A")
+        XCTAssertEqual(geometry.point(fraction: 2).y, 799)
+    }
+
+    func testRepeatOfAKeyHeldBeforeTheSwitchIsHeldBackAndItsUpPasses() {
+        let r = router(.hotkey)
+        _ = r.handle(key(0x1D, true, flags: optionDown), at: .zero)
+        XCTAssertEqual(r.place, .remote)
+        // 'A' was down on this Mac before the switch and repeats on
+        XCTAssertEqual(r.handle(key(4, true, rep: true), at: .zero), .swallow)
+        XCTAssertTrue(events.isEmpty, "the receiver never sees it")
+        XCTAssertEqual(r.handle(key(4, false), at: .zero), .pass, "its up reaches the app that saw the down")
+    }
+
+    func testSilentReceiverGivesInputBack() {
+        let r = router(.hotkey)
+        _ = r.handle(key(0x1D, true, flags: optionDown), at: .zero)
+        for _ in 0..<4 { r.tick() }
+        XCTAssertEqual(r.place, .remote)
+        r.receive(.keepalive)
+        for _ in 0..<4 { r.tick() }
+        XCTAssertEqual(r.place, .remote, "an answer starts the count again")
+        r.tick()
+        XCTAssertEqual(r.place, .local)
+        XCTAssertEqual(controls.last, .release)
+    }
+
+    func testRefusedEnterRestsTheEdge() {
+        let r = router(.edge)
+        XCTAssertEqual(r.handle(.move(dx: 5, dy: 0), at: CGPoint(x: 999, y: 200)), .swallow)
+        r.receive(.leave(y: nil, reason: .timeout))
+        XCTAssertEqual(r.place, .local)
+        XCTAssertEqual(r.handle(.move(dx: 5, dy: 0), at: CGPoint(x: 999, y: 200)), .pass, "no trying again at once")
+        for _ in 0..<InputRouter.refusalPause { r.tick() }
+        XCTAssertEqual(r.handle(.move(dx: 5, dy: 0), at: CGPoint(x: 999, y: 200)), .swallow)
+    }
+
+    func testALateTimeoutLeaveDoesNotRestTheEdge() {
+        let r = router(.edge)
+        _ = r.handle(.move(dx: 5, dy: 0), at: CGPoint(x: 999, y: 200))
+        r.tick(); r.tick(); r.tick()
+        r.receive(.keepalive)
+        r.receive(.leave(y: nil, reason: .timeout))
+        XCTAssertEqual(r.handle(.move(dx: 5, dy: 0), at: CGPoint(x: 999, y: 200)), .swallow)
+    }
+
+    func testForgottenPressesFreeTheEdge() {
+        let r = router(.edge)
+        _ = r.handle(.button(button: 0, down: true, clickCount: 1), at: .zero)
+        XCTAssertEqual(r.handle(.move(dx: 5, dy: 0), at: CGPoint(x: 999, y: 200)), .pass)
+        r.forgetLocalPresses()
+        XCTAssertEqual(r.handle(.move(dx: 5, dy: 0), at: CGPoint(x: 999, y: 200)), .swallow)
+    }
+
+    func testScreensStackedAlongAnEdgeMakeOne() {
+        let a = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        let b = CGRect(x: 0, y: 800, width: 1000, height: 600)
+        let g = InputEdge.at(.left, physical: [a, b], virtual: [])
+        XCTAssertEqual(g?.start, 0)
+        XCTAssertEqual(g?.length, 1400)
+        XCTAssertTrue(g?.isPushing(at: CGPoint(x: 0, y: 1000), dx: -3, dy: 0) ?? false)
+    }
+}

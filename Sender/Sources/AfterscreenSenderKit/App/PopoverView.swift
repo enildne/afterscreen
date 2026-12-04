@@ -38,6 +38,24 @@ enum StatusTitle {
         s.isStreaming ? s.link : nil
     }
 
+    /// S while this Mac has the keyboard and mouse, R while the receiver has them; nil when not sharing
+    static func input(_ s: SenderSnapshot) -> String? {
+        guard s.isStreaming else { return nil }
+        switch s.inputStatus {
+        case .here: return "S"
+        case .onReceiver: return "R"
+        default: return nil
+        }
+    }
+
+    /// The menu bar title: the input letter, then the stats when they are on
+    static func display(_ s: SenderSnapshot, stats: Bool) -> String {
+        let letter = input(s)
+        let text = StatusTitle.text(s, stats: stats)
+        guard let l = letter else { return text }
+        return text.isEmpty ? l : l + " " + text
+    }
+
     static func text(_ s: SenderSnapshot, stats: Bool) -> String {
         guard s.isStreaming, stats else { return "" }
         let fps = String(Int(s.sentFPS.rounded()))
@@ -350,6 +368,7 @@ private struct SettingsPage: View {
                     }
                 }
             }
+            InputSharingCard(feed: feed)
             if model.snapshot.isStreaming, let options = model.snapshot.receiverOptions, options.editable {
                 ReceiverOptionsCard(options: options, receiver: model.receiverName) { model.changeReceiver($0) }
             }
@@ -630,6 +649,123 @@ private struct SwitchRow: View {
                 .controlSize(controls == .regular ? .regular : .mini)
                 .frame(height: controls == .overhanging ? textRowHeight : nil)
         }
+    }
+}
+
+/// Keyboard and mouse shared with the receiver: how input switches, the hotkey, why it may not run
+private struct InputSharingCard: View {
+    @ObservedObject var feed: PopoverFeed
+    @ObservedObject var settings: SenderSettings
+    @State private var recording = false
+    @State private var monitor: Any?
+    private var model: AppModel { feed.model }
+
+    init(feed: PopoverFeed) {
+        self.feed = feed
+        settings = feed.model.settings
+    }
+
+    var body: some View {
+        let receiver = model.receiverName, mac = model.macName
+        Card(title: L10n.t("Keyboard and mouse", "키보드·마우스 공유")) {
+            VStack(alignment: .leading, spacing: 8) {
+                Row(label: L10n.t("Switch by", "전환 방식"), value: "",
+                    help: L10n.t("Screen edge: push the pointer off the chosen edge of \(mac) to reach \(receiver), off the opposite edge of \(receiver) to come back. Click + hotkey: the hotkey sends input to \(receiver); click \(receiver)'s stream window, or press the hotkey again, to come back. Use it with the window presentation",
+                                 "가장자리: \(mac) 화면의 고른 쪽 끝으로 밀면 \(receiver)로, \(receiver)의 반대쪽 끝으로 밀면 돌아옵니다. 클릭 + 단축키: 단축키를 누르면 \(receiver)로 넘어가고, \(receiver)의 스트림 창을 클릭하거나 단축키를 다시 누르면 돌아옵니다. 창 모드에서 쓰는 방식입니다")) {
+                    Picker("", selection: $settings.inputSharing) {
+                        ForEach(InputSharingMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .fixedSize()
+                }
+                if settings.inputSharing == .edge {
+                    Row(label: L10n.t("Edge", "가장자리"),
+                        value: "",
+                        help: L10n.t("The edge of \(mac)'s screens that leads to \(receiver). \(receiver)'s opposite edge brings input back",
+                                     "\(receiver)로 넘어가는 \(mac) 화면의 가장자리입니다. \(receiver)는 반대쪽 가장자리로 밀면 돌아옵니다")) {
+                        Picker("", selection: $settings.inputSide) {
+                            ForEach(InputSide.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                        .fixedSize()
+                    }
+                }
+                if settings.inputSharing != .off {
+                    Row(label: L10n.t("Hotkey", "단축키"), value: "",
+                        help: L10n.t("Needs Control, Option or Command. Also brings input back from \(receiver) in either mode. Esc cancels",
+                                     "Control, Option, Command 중 하나가 필요합니다. 어느 방식에서든 \(receiver)에서 돌아올 때도 씁니다. Esc로 취소합니다")) {
+                        Button(recording ? L10n.t("Press keys…", "키를 누르세요…") : settings.inputHotkey.label) { recording ? stopRecording() : startRecording() }
+                            .buttonStyle(.bordered)
+                    }
+                    status(receiver: receiver, mac: mac)
+                }
+            }
+        }
+        .onDisappear { stopRecording() }
+    }
+
+    @ViewBuilder
+    private func status(receiver: String, mac: String) -> some View {
+        let missing = InputPermissions.missing
+        if !missing.isEmpty {
+            note(L10n.t("\(mac) needs permission: \(missing.joined(separator: ", ")). Allow Afterscreen in System Settings > Privacy & Security",
+                        "\(mac)에 권한이 필요합니다: \(missing.joined(separator: ", ")). 시스템 설정 > 개인정보 보호 및 보안에서 Afterscreen을 허용하세요"))
+            HStack {
+                Button(L10n.t("Ask for permission", "권한 요청")) { InputPermissions.request() }
+                Button(L10n.t("Open System Settings", "시스템 설정 열기")) { InputPermissions.openSettings() }
+            }
+            .controlSize(.small)
+        } else if !model.snapshot.isStreaming {
+            note(L10n.t("Applies once \(receiver) is connected", "\(receiver)에 연결하면 적용됩니다"))
+        } else {
+            switch model.snapshot.inputStatus {
+            case .off, .connecting:
+                note(L10n.t("Getting ready…", "준비 중…"))
+            case .receiverRefuses:
+                note(L10n.t("\(receiver) does not take input: allow it in the receiver's settings, with Accessibility permission there",
+                            "\(receiver)가 입력을 받지 않습니다. 수신기 설정에서 허용하고 그곳에서 손쉬운 사용 권한도 주세요"))
+            case .needsPermission(let names):
+                note(L10n.t("\(mac) needs permission: \(names.joined(separator: ", "))", "\(mac)에 권한이 필요합니다: \(names.joined(separator: ", "))"))
+            case .here:
+                note(L10n.t("Input is on \(mac)", "입력이 \(mac)에 있습니다"))
+            case .onReceiver:
+                note(L10n.t("Input is on \(receiver)", "입력이 \(receiver)에 있습니다"))
+            }
+            if settings.inputSharing == .hotkey, let p = model.snapshot.receiverOptions?.presentation, p != .window {
+                note(L10n.t("Click + hotkey is meant for the window presentation; set it on \(receiver)",
+                            "클릭 + 단축키는 창 모드용입니다. \(receiver)의 표시 방식을 창으로 바꾸세요"))
+            }
+        }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func startRecording() {
+        recording = true
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53 {
+                stopRecording()
+                return nil
+            }
+            let modifiers = MacKeyMap.modifiers(cgFlags: UInt64(event.modifierFlags.rawValue)) & InputModifiers.chord
+            let usage = MacKeyMap.usage(forKeyCode: event.keyCode)
+            // A key without a usage cannot cross to another platform's Mac
+            // Shift alone would make capital letters switch
+            guard modifiers & ~InputModifiers.shift != 0, usage != 0 else { return nil }
+            settings.inputHotkey = InputHotkey(usage: usage, modifiers: modifiers)
+            stopRecording()
+            return nil
+        }
+    }
+
+    private func stopRecording() {
+        if let m = monitor { NSEvent.removeMonitor(m) }
+        monitor = nil
+        recording = false
     }
 }
 

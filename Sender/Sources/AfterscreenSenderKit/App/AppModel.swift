@@ -111,6 +111,8 @@ public final class AppModel: ObservableObject {
         volumeWatcher = OutputWatcher { [weak self] _ in self?.readVolume() }
         readVolume()
         settings.$displaySize.dropFirst().sink { [weak self] size in self?.session?.setDisplaySize(size) }.store(in: &cancellables)
+        settings.$inputSharing.combineLatest(settings.$inputHotkey, settings.$inputSide).dropFirst()
+            .sink { [weak self] mode, key, side in self?.session?.setInput(mode: mode, hotkey: key, side: side) }.store(in: &cancellables)
         settings.$sound.dropFirst().sink { [weak self] on in self?.session?.setSound(on) }.store(in: &cancellables)
         settings.$brightnessFollows.combineLatest(settings.$receiverBrightness).dropFirst()
             .sink { [weak self] follows, level in self?.session?.setReceiverBrightness(follows ? nil : level) }
@@ -402,7 +404,9 @@ public final class AppModel: ObservableObject {
                                     deband: settings.deband, resolution: settings.streamResolution,
                                     role: settings.displayRole, fit: settings.mirrorFit,
                                     ownBrightness: settings.brightnessFollows ? nil : settings.receiverBrightness,
-                                    brightnessOffsets: settings.brightnessOffsets, highRefresh: settings.highRefresh, senderID: settings.deviceID, pairings: pairings)
+                                    brightnessOffsets: settings.brightnessOffsets, highRefresh: settings.highRefresh,
+                                    inputMode: settings.inputSharing, inputHotkey: settings.inputHotkey, inputSide: settings.inputSide,
+                                    senderID: settings.deviceID, pairings: pairings)
         session.onUpdate = { [weak self] s in
             guard let self = self else { return }
             self.follow(pairing: s.pairing, wrongCodes: s.wrongCodes)
@@ -646,6 +650,6 @@ public final class AppModel: ObservableObject {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?privacy-localnetwork")!)
     }
 
-    public var statusTitle: String { StatusTitle.text(snapshot, stats: settings.menuBarStats) }
+    public var statusTitle: String { StatusTitle.display(snapshot, stats: settings.menuBarStats) }
     public var statusIcon: NSImage { StatusIcon.image(link: StatusTitle.mark(snapshot), role: .sender) }
 }

@@ -50,6 +50,11 @@ public enum MessageType: UInt8, CaseIterable {
     case receiverOptions = 0x28
     /// A sender's edit; heeded from a proven key or cable
     case setReceiverOptions = 0x29
+    /// Sender's keyboard or mouse event, played on the receiver
+    /// Only on the cursor channel, only to receivers that report `inputInjection`
+    case inputEvent = 0x2A
+    /// Where input is: enter, leave, release, keepalive, mode
+    case inputControl = 0x2B
     case probe = 0x30
     case probeResult = 0x31
     case ping = 0x40
