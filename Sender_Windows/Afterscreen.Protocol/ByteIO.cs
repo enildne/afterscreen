@@ -56,6 +56,10 @@ public ref struct ByteReader
 
     public byte U8() => Take(1)[0];
 
+    public float F32() => BitConverter.UInt32BitsToSingle(U32());
+
+    public ReadOnlySpan<byte> Bytes(int count) => Take(count);
+
     public ushort U16()
     {
         var s = Take(2);
