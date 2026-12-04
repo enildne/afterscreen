@@ -42,12 +42,20 @@ final class InputWireTests: XCTestCase {
         XCTAssertEqual(bytes(InputWire.encode(InputControl.keepalive)), [4])
         XCTAssertEqual(bytes(InputWire.encode(InputControl.mode(2, side: .right))), [5, 2, 0])
         XCTAssertEqual(bytes(InputWire.encode(InputControl.mode(1, side: .bottom))), [5, 1, 3])
+        XCTAssertEqual(bytes(InputWire.encode(InputControl.mode(3, side: .right))), [5, 3, 0])
+        XCTAssertEqual(bytes(InputWire.encode(InputControl.mode(2, side: .left, flags: 3))), [5, 2, 1, 3])
     }
 
     func testNonFiniteMoveIsRejected() {
         for bad in [InputEvent.move(dx: .nan, dy: 0), .move(dx: 0, dy: .infinity), .move(dx: -.infinity, dy: 1)] {
             XCTAssertThrowsError(try InputWire.decodeEvent(InputWire.encode(bad)))
         }
+    }
+
+    func testModeFlagsAreOptional() throws {
+        XCTAssertEqual(try InputWire.decodeControl(Data([5, 2, 1, 3])), .mode(2, side: .left, flags: 3))
+        XCTAssertEqual(try InputWire.decodeControl(Data([5, 2, 1])), .mode(2, side: .left, flags: 0), "an older sender")
+        XCTAssertEqual(try InputWire.decodeControl(Data([5, 2, 9, 2])), .mode(2, side: .right, flags: 2), "an unknown side keeps the flags")
     }
 
     func testModeWithoutASideMeansRight() throws {
@@ -76,6 +84,24 @@ final class InputWireTests: XCTestCase {
         XCTAssertEqual(MessageType.inputEvent.rawValue, 0x2A)
         XCTAssertEqual(MessageType.inputControl.rawValue, 0x2B)
         XCTAssertEqual(Set(MessageType.allCases.map(\.rawValue)).count, MessageType.allCases.count)
+    }
+
+    func testReceiverOptionsSayWhetherTheStreamIsFullScreen() throws {
+        func options(_ p: ReceiverOptions.Presentation, _ full: Bool?) -> ReceiverOptions {
+            ReceiverOptions(editable: true, hud: false, presentation: p, screens: [], screen: nil, missingScreen: nil,
+                            matchPanelMode: false, effect: .none, onDisconnect: .showDesktop, launchAtLogin: false, fullScreen: full)
+        }
+        XCTAssertTrue(options(.window, true).isFullScreen, "a window turned full screen")
+        XCTAssertFalse(options(.window, false).isFullScreen)
+        XCTAssertFalse(options(.window, nil).isFullScreen, "an older receiver: the presentation tells")
+        XCTAssertTrue(options(.space, nil).isFullScreen)
+        XCTAssertTrue(options(.cover, nil).isFullScreen)
+        // A receiver that does not say decodes
+        var json = try JSONSerialization.jsonObject(with: JSONWire.encode(options(.window, true))) as! [String: Any]
+        json["fullScreen"] = nil
+        let old = try JSONWire.decode(ReceiverOptions.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertNil(old.fullScreen)
+        XCTAssertEqual(try JSONWire.decode(ReceiverOptions.self, from: JSONWire.encode(options(.window, true))).fullScreen, true)
     }
 
     func testWelcomeInputInjectionIsOptional() throws {

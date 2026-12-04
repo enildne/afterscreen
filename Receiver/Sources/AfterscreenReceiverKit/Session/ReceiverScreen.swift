@@ -24,6 +24,14 @@ public final class ReceiverScreen: StreamDisplay {
     public var onWindowClick: (() -> Void)? {
         didSet { window.onWindowClick = onWindowClick }
     }
+    /// Main queue: the stream covers the whole screen
+    public var isFullScreen: Bool? { window.isFullScreen }
+    /// Main queue: a window entered or left full screen
+    var onFullScreenChange: (() -> Void)? {
+        didSet { window.onFullScreenChange = onFullScreenChange }
+    }
+    /// Main queue: a notice on the stream, bottom centre for a few seconds
+    func showNotice(_ title: String) { window.showNotice(title, detail: nil) }
     /// Main queue: the stream window comes to the front, over other windows
     public func bringToFront() { window.bringToFront() }
     /// Main queue: Return the keyboard and mouse… from the stream's menu

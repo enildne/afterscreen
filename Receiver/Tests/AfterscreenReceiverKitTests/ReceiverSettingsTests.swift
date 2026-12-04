@@ -116,6 +116,11 @@ final class ReceiverSettingsTests: XCTestCase {
     func testResizingByAnEdgeIsNotAClickOnThePicture() {
         let content = CGRect(x: 0, y: 0, width: 1000, height: 600)
         XCTAssertTrue(StreamWindow.countsAsContentClick(CGPoint(x: 500, y: 300), content: content))
+        // On the HUD: reading or closing it keeps input where it is
+        let hud = CGRect(x: 400, y: 250, width: 200, height: 100)
+        XCTAssertFalse(StreamWindow.countsAsContentClick(CGPoint(x: 500, y: 300), content: content, hud: hud))
+        XCTAssertTrue(StreamWindow.countsAsContentClick(CGPoint(x: 500, y: 300), content: content, hud: nil))
+        XCTAssertTrue(StreamWindow.countsAsContentClick(CGPoint(x: 100, y: 300), content: content, hud: hud))
         for p in [CGPoint(x: 2, y: 300), CGPoint(x: 998, y: 300), CGPoint(x: 500, y: 3), CGPoint(x: 500, y: 598),
                   CGPoint(x: 1, y: 1), CGPoint(x: 999, y: 599), CGPoint(x: 500, y: 650)] {
             XCTAssertFalse(StreamWindow.countsAsContentClick(p, content: content), "\(p)")

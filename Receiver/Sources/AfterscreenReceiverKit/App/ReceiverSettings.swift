@@ -152,12 +152,12 @@ public final class ReceiverSettings: ObservableObject {
     }
 
     /// Settings a sender may change; HUD state from the screen
-    public func options(screens: [ReceiverDisplay], hud: Bool, editable: Bool) -> ReceiverOptions {
+    public func options(screens: [ReceiverDisplay], hud: Bool, editable: Bool, fullScreen: Bool? = nil) -> ReceiverOptions {
         let missing = display.flatMap { chosen in screens.contains { $0.key == chosen.key } ? nil : chosen.name }
         return ReceiverOptions(editable: editable, hud: hud, presentation: presentation,
                                screens: screens.map { ReceiverOptions.Screen(key: $0.key, name: $0.name, pixels: $0.pixels) },
                                screen: display?.key, missingScreen: missing, matchPanelMode: matchPanelMode, effect: effect,
-                               onDisconnect: onDisconnect, launchAtLogin: launchAtLogin)
+                               onDisconnect: onDisconnect, launchAtLogin: launchAtLogin, fullScreen: fullScreen)
     }
 
     /// A trusted sender's edit; HUD left to the caller

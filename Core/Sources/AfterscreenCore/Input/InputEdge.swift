@@ -11,6 +11,9 @@ public enum InputSide: UInt8, CaseIterable {
     /// The receiver's edge for input leaving by this one
     public var arrival: InputSide { runsVertically ? opposite : self }
 
+    /// Right or left: itself when it is one, else right
+    public var leftOrRight: InputSide { runsVertically ? self : .right }
+
     public var opposite: InputSide {
         switch self {
         case .right: return .left

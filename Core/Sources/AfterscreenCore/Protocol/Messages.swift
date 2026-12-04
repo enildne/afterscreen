@@ -366,9 +366,12 @@ public struct ReceiverOptions: Codable, Equatable {
     public var effect: Effect
     public var onDisconnect: OnDisconnect
     public var launchAtLogin: Bool
+    /// The stream covers the whole screen now: a window turned full screen counts, as do the space and cover presentations
+    /// nil from a receiver that does not say: the presentation tells
+    public var fullScreen: Bool?
 
     public init(editable: Bool, hud: Bool, presentation: Presentation, screens: [Screen], screen: String?, missingScreen: String?,
-                matchPanelMode: Bool, effect: Effect, onDisconnect: OnDisconnect, launchAtLogin: Bool) {
+                matchPanelMode: Bool, effect: Effect, onDisconnect: OnDisconnect, launchAtLogin: Bool, fullScreen: Bool? = nil) {
         self.editable = editable
         self.hud = hud
         self.presentation = presentation
@@ -379,7 +382,11 @@ public struct ReceiverOptions: Codable, Equatable {
         self.effect = effect
         self.onDisconnect = onDisconnect
         self.launchAtLogin = launchAtLogin
+        self.fullScreen = fullScreen
     }
+
+    /// Whether the stream covers the screen, as far as this says
+    public var isFullScreen: Bool { fullScreen ?? (presentation != .window) }
 
     /// As the receiver will report it after `change`
     public func applying(_ change: ReceiverOptionsChange) -> ReceiverOptions {
@@ -610,7 +617,8 @@ public enum InputControl: Equatable {
     /// Sender → receiver once a second while input is on the receiver
     case keepalive
     /// Sender → receiver: 0 off, 1 edge, 2 click and hotkey; the sender's edge for 1
-    case mode(UInt8, side: InputSide)
+    /// `flags`: `InputOptionFlags`, for what the receiver does as input moves
+    case mode(UInt8, side: InputSide, flags: UInt8 = 0)
 }
 
 /// Keyboard and mouse sharing, as inputEvent (0x2A, sender → receiver) and inputControl (0x2B, both ways)
@@ -687,7 +695,10 @@ public enum InputWire {
             w.u8(2); w.f32(position(y)); w.u8(reason.rawValue)
         case .release: w.u8(3)
         case .keepalive: w.u8(4)
-        case let .mode(m, side): w.u8(5); w.u8(m); w.u8(side.rawValue)
+        case let .mode(m, side, flags):
+            w.u8(5); w.u8(m); w.u8(side.rawValue)
+            // Only when set: what an older receiver reads is unchanged
+            if flags != 0 { w.u8(flags) }
         }
         return w.data
     }
@@ -707,7 +718,8 @@ public enum InputWire {
         case 5:
             let m = try r.u8()
             // Older senders send no side
-            return .mode(m, side: (try? r.u8()).flatMap(InputSide.init(rawValue:)) ?? .right)
+            let side = (try? r.u8()).flatMap(InputSide.init(rawValue:)) ?? .right
+            return .mode(m, side: side, flags: (try? r.u8()) ?? 0)
         case let kind: throw FramingError.invalid("input control \(kind)")
         }
     }

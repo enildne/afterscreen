@@ -5,17 +5,35 @@ import Foundation
 /// The rules are what the tests in InputRouterTests state; other platforms port both.
 /// A platform supplies only an `InputCapturing` adapter and a pointer warp.
 
+/// What the receiver does as input moves, as the sender asks (`InputControl.mode`'s flags)
+public enum InputOptionFlags {
+    /// A short notice on the receiver's stream when input arrives or leaves
+    public static let notice: UInt8 = 1
+    /// The stream comes to the front whenever input leaves the receiver
+    public static let raise: UInt8 = 2
+}
+
 /// How the sender's keyboard and mouse reach the receiver
 public enum InputSharingMode: String, CaseIterable {
-    /// `hotkey`: the hotkey and a click on the receiver's window; `edge`: those, and pushing a screen edge too
-    case off, hotkey, edge
+    /// `hotkeyOnly`: the hotkey alone; `hotkey`: the hotkey and a click on the receiver's window; `edge`: those, and pushing a screen edge too
+    case off, hotkeyOnly, hotkey, edge
 
     public var title: String {
         switch self {
         case .off: return L10n.t("Off", "끔")
+        case .hotkeyOnly: return L10n.t("Hotkey only", "단축키만")
         case .hotkey: return L10n.t("Click + hotkey", "클릭 + 단축키")
         case .edge: return L10n.t("Click + hotkey + screen edge", "클릭 + 단축키 + 가장자리")
         }
+    }
+
+    /// What the router runs: while the stream is full screen and the option is on, any mode but off
+    /// switches by the right or left edge too; otherwise the mode and edge as chosen
+    /// Nothing known of the presentation (an old receiver) is not full screen
+    public static func resolve(mode: InputSharingMode, side: InputSide, fullScreen: Bool,
+                               edgeInFullScreen: Bool, fullScreenSide: InputSide) -> (mode: InputSharingMode, side: InputSide) {
+        guard mode != .off, fullScreen, edgeInFullScreen else { return (mode, side) }
+        return (.edge, fullScreenSide.leftOrRight)
     }
 
     /// As sent in `InputControl.mode`
@@ -24,6 +42,7 @@ public enum InputSharingMode: String, CaseIterable {
         case .off: return 0
         case .edge: return 1
         case .hotkey: return 2
+        case .hotkeyOnly: return 3
         }
     }
 }
@@ -110,6 +129,13 @@ public final class InputRouter {
         didSet {
             guard mode != oldValue else { return }
             if mode == .off { returnToLocal(notify: true) }
+            announce()
+        }
+    }
+    /// `InputOptionFlags` sent with the mode
+    public var flags: UInt8 = 0 {
+        didSet {
+            guard flags != oldValue else { return }
             announce()
         }
     }
@@ -258,6 +284,9 @@ public final class InputRouter {
             // Sent back at once: the receiver refuses; the edge rests a while
             if reason == .timeout, ticksSinceEnter <= 1 { refusedTicks = InputRouter.refusalPause }
             returnToLocal(notify: false, at: y)
+            // A click or the menu on the receiver, with no position: the pointer sits where it went out, at the edge,
+            // and the first nudge would take it out again; it must move inward first
+            if reason == .click || reason == .menu { edgeArmed = false }
         default:
             break
         }
@@ -277,7 +306,7 @@ public final class InputRouter {
     }
 
     private func announce() {
-        sendControl?(.mode(mode.wire, side: side))
+        sendControl?(.mode(mode.wire, side: side, flags: flags))
     }
 
     private func enter(y: Float?, reason: InputControl.Reason) {

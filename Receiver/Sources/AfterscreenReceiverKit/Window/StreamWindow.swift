@@ -191,6 +191,14 @@ final class StreamWindow {
     }
 
     var onExitRequest: (() -> Void)?
+    /// Covers the whole screen: the space and cover presentations, or a window turned full screen
+    /// nil while there is no window: nothing to say yet
+    var isFullScreen: Bool? {
+        guard let window = window else { return nil }
+        return !windowed || window.styleMask.contains(.fullScreen)
+    }
+    /// Main queue: a window entered or left full screen
+    var onFullScreenChange: (() -> Void)?
     /// A click on the window; with the sender's input on this Mac, that sends it back
     var onWindowClick: (() -> Void)?
     /// Sender's keyboard and mouse are playing on this Mac: ask for them back from the menu
@@ -484,8 +492,11 @@ final class StreamWindow {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
             guard event.type == .keyDown else {
                 // Only the left button: the right one opens the stream's menu and must not take input back
-                if event.type == .leftMouseDown, let window = self?.window, event.window === window,
-                   StreamWindow.countsAsContentClick(event.locationInWindow, content: window.contentLayoutRect) { self?.onWindowClick?() }
+                if event.type == .leftMouseDown, let self = self, let window = self.window, event.window === window {
+                    // The HUD is clicked to read or close: not a click on the picture
+                    let hud = self.hud.isHidden ? nil : self.container.convert(self.hud.frame, to: nil)
+                    if StreamWindow.countsAsContentClick(event.locationInWindow, content: window.contentLayoutRect, hud: hud) { self.onWindowClick?() }
+                }
                 return event
             }
             return self?.handleKey(event) ?? event
@@ -499,8 +510,10 @@ final class StreamWindow {
     /// Grabbing a corner or edge to resize, or the title bar, is not a click on the picture
     static let edgeMargin: CGFloat = 12
 
-    static func countsAsContentClick(_ point: CGPoint, content: CGRect) -> Bool {
-        content.insetBy(dx: edgeMargin, dy: edgeMargin).contains(point)
+    /// `hud`: the HUD's frame in window coordinates while it shows; a click on it is not on the picture either
+    static func countsAsContentClick(_ point: CGPoint, content: CGRect, hud: CGRect? = nil) -> Bool {
+        if let hud = hud, hud.contains(point) { return false }
+        return content.insetBy(dx: edgeMargin, dy: edgeMargin).contains(point)
     }
 
     /// Above other windows, active: input is back on the sender, whose screen this shows
@@ -810,9 +823,16 @@ final class StreamWindow {
                 // The Space switch shows the pointer again
                 NSCursor.setHiddenUntilMouseMoves(true)
                 self.powerOnWhenLit()
+                self.onFullScreenChange?()
+            },
+            center.addObserver(forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main) { [weak self, weak window] _ in
+                guard let self = self, self.window === window else { return }
+                self.onFullScreenChange?()
             },
         ]
         self.window = window
+        // The window's state is known now: the sender is told
+        DispatchQueue.main.async { [weak self] in self?.onFullScreenChange?() }
         return window
     }
 

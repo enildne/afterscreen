@@ -134,6 +134,9 @@ public final class SenderSession {
     /// Shares this Mac's keyboard and mouse with the receiver, over the cursor channel
     private var input: InputSession?
     private var inputMode: InputSharingMode
+    private var inputFullScreenEdge: Bool
+    private var inputFlags: UInt8
+    private var inputFullScreenSide: InputSide
     private var inputHotkey: InputHotkey
     private var inputSide: InputSide
     /// Where sound goes now; the audio thread reads it
@@ -177,6 +180,8 @@ public final class SenderSession {
     /// `true`: resumed over `to`; `false`: the session ends next
     public var onResume: ((_ resumed: Bool, _ from: LinkKind?, _ to: LinkKind) -> Void)?
     private var display: VirtualDisplay?
+    /// The streamed display's id while there is one: what the receiver shows
+    public var virtualDisplayIDs: [CGDirectDisplayID] { display.map { [$0.displayID] } ?? [] }
     private var capture: Capture?
     private var cursor: CursorTracker?
     private var streamer: FrameStreamer?
@@ -211,6 +216,7 @@ public final class SenderSession {
                 role: DisplayRole = .extend, fit: MirrorFit = .mac, ownBrightness: Double? = nil,
                 brightnessOffsets: [String: Double] = [:], highRefresh: Bool = false,
                 inputMode: InputSharingMode = .off, inputHotkey: InputHotkey = .standard, inputSide: InputSide = .right,
+                inputFullScreenEdge: Bool = false, inputFullScreenSide: InputSide = .right, inputFlags: UInt8 = 0,
                 senderID: String = "", pairings: PairingStoring = MemoryPairingStore()) {
         self.target = target
         self.senderID = senderID
@@ -229,6 +235,9 @@ public final class SenderSession {
         self.inputMode = inputMode
         self.inputHotkey = inputHotkey
         self.inputSide = inputSide
+        self.inputFullScreenEdge = inputFullScreenEdge
+        self.inputFullScreenSide = inputFullScreenSide
+        self.inputFlags = inputFlags
     }
 
     /// Main queue: input sharing as set now
@@ -236,7 +245,32 @@ public final class SenderSession {
         inputMode = mode
         inputHotkey = hotkey
         inputSide = side
-        input?.update(mode: mode, hotkey: hotkey, side: side)
+        applyInput()
+    }
+
+    /// Main queue: what the receiver does as input moves, `InputOptionFlags`
+    public func setInputFlags(_ flags: UInt8) {
+        inputFlags = flags
+        applyInput()
+    }
+
+    /// Main queue: the right or left edge while the stream is full screen, as set now
+    public func setInputFullScreenEdge(_ on: Bool, side: InputSide) {
+        inputFullScreenEdge = on
+        inputFullScreenSide = side
+        applyInput()
+    }
+
+    /// The router's mode and edge as the settings and the receiver's presentation make them
+    private func resolvedInput() -> (mode: InputSharingMode, side: InputSide) {
+        let full = snapshot.receiverOptions?.isFullScreen ?? false
+        return InputSharingMode.resolve(mode: inputMode, side: inputSide, fullScreen: full,
+                                        edgeInFullScreen: inputFullScreenEdge, fullScreenSide: inputFullScreenSide)
+    }
+
+    private func applyInput() {
+        let r = resolvedInput()
+        input?.update(mode: r.mode, hotkey: inputHotkey, side: r.side, flags: inputFlags)
     }
 
     /// Main queue: nil follows this Mac; a level sets the receiver's
@@ -1004,6 +1038,7 @@ public final class SenderSession {
             // Unreadable, as from a newer receiver: no edits offered
             let options = try? JSONWire.decode(ReceiverOptions.self, from: m.payload)
             update { $0.receiverOptions = options }
+            applyInput()
         case .keyRequest:
             streamer?.requestKeyframe()
             testRun?.requestKeyframe()
@@ -1203,7 +1238,8 @@ public final class SenderSession {
 
     private func startInput(_ welcome: Welcome) {
         input?.stop()
-        let input = InputSession(mode: inputMode, hotkey: inputHotkey, side: inputSide, receiverPlays: welcome.inputInjection == true,
+        let resolved = resolvedInput()
+        let input = InputSession(mode: resolved.mode, hotkey: inputHotkey, side: resolved.side, flags: inputFlags, receiverPlays: welcome.inputInjection == true,
                                  virtualDisplays: { [weak self] in self?.display.map { [$0.displayID] } ?? [] })
         input.onStatus = { [weak self] status in self?.update { $0.inputStatus = status } }
         input.key = cursorConnection == nil ? nil : cursorKey

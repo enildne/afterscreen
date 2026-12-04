@@ -113,6 +113,12 @@ public final class AppModel: ObservableObject {
         settings.$displaySize.dropFirst().sink { [weak self] size in self?.session?.setDisplaySize(size) }.store(in: &cancellables)
         settings.$inputSharing.combineLatest(settings.$inputHotkey, settings.$inputSide).dropFirst()
             .sink { [weak self] mode, key, side in self?.session?.setInput(mode: mode, hotkey: key, side: side) }.store(in: &cancellables)
+        settings.$inputFullScreenEdge.combineLatest(settings.$inputFullScreenSide).dropFirst()
+            .sink { [weak self] on, side in self?.session?.setInputFullScreenEdge(on, side: side) }.store(in: &cancellables)
+        settings.$inputNotice.combineLatest(settings.$inputRaiseStream).dropFirst()
+            // The values it sends: a @Published property still holds the old one when its publisher fires
+            .sink { [weak self] notice, raise in self?.session?.setInputFlags(SenderSettings.inputFlags(notice: notice, raise: raise)) }
+            .store(in: &cancellables)
         settings.$sound.dropFirst().sink { [weak self] on in self?.session?.setSound(on) }.store(in: &cancellables)
         settings.$brightnessFollows.combineLatest(settings.$receiverBrightness).dropFirst()
             .sink { [weak self] follows, level in self?.session?.setReceiverBrightness(follows ? nil : level) }
@@ -406,12 +412,15 @@ public final class AppModel: ObservableObject {
                                     ownBrightness: settings.brightnessFollows ? nil : settings.receiverBrightness,
                                     brightnessOffsets: settings.brightnessOffsets, highRefresh: settings.highRefresh,
                                     inputMode: settings.inputSharing, inputHotkey: settings.inputHotkey, inputSide: settings.inputSide,
+                                    inputFullScreenEdge: settings.inputFullScreenEdge, inputFullScreenSide: settings.inputFullScreenSide,
+                                    inputFlags: settings.inputFlags,
                                     senderID: settings.deviceID, pairings: pairings)
         session.onUpdate = { [weak self] s in
             guard let self = self else { return }
             self.follow(pairing: s.pairing, wrongCodes: s.wrongCodes)
             if let points = s.peer?.panelPoints, self.settings.lastPanelPoints != points { self.settings.lastPanelPoints = points }
             let started = s.isStreaming && !self.snapshot.isStreaming
+            self.noteInputMoved(from: self.snapshot.inputStatus, to: s.inputStatus)
             self.snapshot = s
             if s.isStreaming { self.auto.streamed() }
             if started {
@@ -507,6 +516,18 @@ public final class AppModel: ObservableObject {
     }
 
     /// Connected receiver's own name, else the last one's
+    private let inputNotice = InputNotice()
+
+    /// A notice on this Mac as input comes back to it, when it is on
+    private func noteInputMoved(from old: InputStatus, to new: InputStatus) {
+        guard settings.inputNotice, old != new else { return }
+        switch (old, new) {
+        // Only where input arrives: the receiver shows its own
+        case (.onReceiver, .here): inputNotice.show(L10n.t("Input is on \(macName)", "입력이 \(macName)에 있습니다"), on: session?.virtualDisplayIDs ?? [])
+        default: break
+        }
+    }
+
     public var receiverName: String { snapshot.peer?.name ?? activeReceiver ?? settings.lastReceiver ?? L10n.t("Receiver", "수신기") }
 
     private func readVolume() {
