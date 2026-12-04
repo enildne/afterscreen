@@ -104,23 +104,59 @@ final class InputInjectorTests: XCTestCase {
         XCTAssertFalse(i.active)
     }
 
-    func testEdgeModeComesInAndLeavesByTheOppositeEdge() {
-        // The sender's bottom edge: input arrives at the top of this Mac's screen and leaves by the top
+    func testBottomEdgeComesInAtTheBottomAndNeedsAPushBackOut() {
+        // The sender's bottom edge: input comes in at the bottom of this Mac's screen, along the same edge
         let (i, sent, states) = injector(allowed: true)
         i.control(.mode(1, side: .bottom))
         XCTAssertEqual(i.side, .bottom)
         i.control(.enter(y: 0.25, reason: .edge, modifiers: 0))
         XCTAssertTrue(i.active)
+        // The push that brought it keeps going: it must not take it straight back
+        i.play(.move(dx: 0, dy: 6))
+        i.play(.move(dx: 0, dy: 6))
+        XCTAssertTrue(i.active)
+        // Away from the edge, then out past it again
+        i.play(.move(dx: 0, dy: -300))
+        i.play(.move(dx: 0, dy: 5))
+        XCTAssertTrue(i.active, "not at the edge yet")
+        i.play(.move(dx: 0, dy: 600))
         i.play(.move(dx: 0, dy: 4))
-        XCTAssertTrue(i.active, "moving away from the arrival edge stays")
-        i.play(.move(dx: 0, dy: -400))
-        i.play(.move(dx: 0, dy: -4))
         XCTAssertFalse(i.active)
         guard case let .leave(y?, .edge)? = sent().last else { return XCTFail("no leave: \(sent())") }
-        XCTAssertEqual(y, 0.25, accuracy: 0.01)
+        XCTAssertEqual(y, 0.25, accuracy: 0.02)
         XCTAssertEqual(states(), [true, false])
         i.reset()
         XCTAssertEqual(i.side, .right)
+    }
+
+    func testRightEdgeSenderStillComesInAtTheLeftAndLeavesAtOnce() {
+        let (i, _, _) = injector(allowed: true)
+        i.control(.mode(1, side: .right))
+        i.control(.enter(y: 0.5, reason: .edge, modifiers: 0))
+        i.play(.move(dx: -4, dy: 0))
+        XCTAssertFalse(i.active)
+    }
+
+    func testGivingBackReportsWhy() {
+        let (i, _, _) = injector(allowed: true)
+        var reasons: [InputControl.Reason] = []
+        i.onGiveBack = { reasons.append($0) }
+        i.control(.mode(1, side: .right))
+        i.control(.enter(y: 0.5, reason: .edge, modifiers: 0))
+        i.play(.move(dx: -4, dy: 0))
+        i.control(.enter(y: nil, reason: .hotkey, modifiers: 0))
+        i.returnToSender(reason: .menu)
+        i.control(.enter(y: nil, reason: .hotkey, modifiers: 0))
+        i.control(.release)
+        XCTAssertEqual(reasons, [.edge, .menu], "pushed out, then the menu; the sender's own release is not this side's")
+    }
+
+    func testArrowsAndFunctionKeysCarryTheFlagsARealKeyboardGives() {
+        XCTAssertEqual(InputInjector.keyFlags(123), 0xA00000, "left arrow: numeric pad and function")
+        XCTAssertEqual(InputInjector.keyFlags(126), 0xA00000)
+        XCTAssertEqual(InputInjector.keyFlags(115), 0x800000, "Home: function")
+        XCTAssertEqual(InputInjector.keyFlags(122), 0x800000, "F1")
+        XCTAssertEqual(InputInjector.keyFlags(0), 0, "a letter: none")
     }
 
     func testKeepaliveIsAnswered() {

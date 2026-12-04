@@ -1,10 +1,15 @@
 import CoreGraphics
 import Foundation
 
-/// The sender's screen edge input leaves by; the receiver's opposite edge is where it arrives
-/// Right: the sender's right edge meets the receiver's left edge; top meets bottom, and so on
+/// The sender's screen edge input leaves by; `arrival` is the receiver's edge it comes in by, and leaves by to come back
+/// Right and left meet across: the sender's right edge meets the receiver's left edge
+/// Top and bottom keep to the same side: the receiver's screen is the streamed one, so down off the bottom
+/// comes in at the bottom, and pushing down there goes back
 public enum InputSide: UInt8, CaseIterable {
     case right = 0, left = 1, top = 2, bottom = 3
+
+    /// The receiver's edge for input leaving by this one
+    public var arrival: InputSide { runsVertically ? opposite : self }
 
     public var opposite: InputSide {
         switch self {
@@ -45,8 +50,8 @@ public struct InputEdge: Equatable {
         self.length = length
     }
 
-    /// The edge of the physical screens on `side`
-    /// A virtual display beside or past it blocks that edge:
+    /// The edge on `side`: the streamed (virtual) display's own, when nothing lies beyond it on that side
+    /// Else the edge of the physical screens; a virtual display beside or past it blocks that edge:
     /// then the edge of all the screens, the virtual one's included
     public static func at(_ side: InputSide, physical: [CGRect], virtual: [CGRect]) -> InputEdge? {
         func extreme(_ r: CGRect) -> CGFloat {
@@ -72,6 +77,24 @@ public struct InputEdge: Equatable {
         func along(_ r: CGRect) -> (start: CGFloat, length: CGFloat) {
             side.runsVertically ? (r.minY, r.height) : (r.minX, r.width)
         }
+        // Whether any other screen lies beyond `v` on `side`, over some of its length
+        func hasNeighbour(_ v: CGRect, in all: [CGRect]) -> Bool {
+            all.contains { r in
+                guard r != v else { return false }
+                let beyond: Bool
+                switch side {
+                case .right: beyond = r.minX >= v.maxX - 1
+                case .left: beyond = r.maxX <= v.minX + 1
+                case .top: beyond = r.maxY <= v.minY + 1
+                case .bottom: beyond = r.minY >= v.maxY - 1
+                }
+                let overlap = side.runsVertically ? min(r.maxY, v.maxY) - max(r.minY, v.minY) : min(r.maxX, v.maxX) - max(r.minX, v.minX)
+                return beyond && overlap > 0
+            }
+        }
+        if let v = virtual.first(where: { !hasNeighbour($0, in: physical + virtual) }) {
+            return InputEdge(side: side, line: extreme(v), start: along(v).start, length: along(v).length)
+        }
         var screens = physical
         if let o = outermost(physical), virtual.contains(where: { blocks($0, o) }) { screens = physical + virtual }
         if screens.isEmpty { screens = virtual }
@@ -80,6 +103,16 @@ public struct InputEdge: Equatable {
         let atEdge = screens.filter { extreme($0) == o }
         guard let first = atEdge.map({ along($0).start }).min(), let last = atEdge.map({ along($0).start + along($0).length }).max() else { return nil }
         return InputEdge(side: side, line: o, start: first, length: last - first)
+    }
+
+    /// How far inside the edge `p` is, points; negative past it
+    public func depth(at p: CGPoint) -> CGFloat {
+        switch side {
+        case .right: return line - p.x
+        case .left: return p.x - line
+        case .top: return p.y - line
+        case .bottom: return line - p.y
+        }
     }
 
     private func across(_ p: CGPoint) -> CGFloat { side.runsVertically ? p.y : p.x }

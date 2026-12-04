@@ -633,10 +633,13 @@ public enum InputControl: Equatable {
 ///                                                        the receiver answers each with one; 4 s without an answer: the sender takes input back
 ///       5 mode     u8 mode, u8 side                      0 off, 1 edge, 2 click + hotkey; side may be left out: 0
 ///     side: the sender's edge input leaves by: 0 right, 1 left, 2 top, 3 bottom
-///       it arrives at the receiver's opposite edge, and leaves there to come back
+///       it arrives at the receiver's opposite edge (right ↔ left), and leaves there to come back;
+///       for top and bottom, at the receiver's same edge, and leaves by pushing out past it again
 ///       y runs down a right or left edge, and across a top or bottom edge, from 0 at the top or the left
 ///     modifiers: 1 Shift, 2 Control, 4 Alt (Option), 8 Meta (Command, Windows, Super), 16 Caps Lock
 ///     reason: 0 edge, 1 hotkey, 2 click, 3 menu, 4 timeout
+///     Details every sender must follow are in the README, "Input sharing": units of move and scroll,
+///     click counts, autorepeat, modifier bytes, what enter's modifiers mean, and the key map
 public enum InputWire {
     public static func encode(_ event: InputEvent) -> Data {
         var w = ByteWriter(capacity: 16)

@@ -7,13 +7,14 @@ import Foundation
 
 /// How the sender's keyboard and mouse reach the receiver
 public enum InputSharingMode: String, CaseIterable {
-    case off, edge, hotkey
+    /// `hotkey`: the hotkey and a click on the receiver's window; `edge`: those, and pushing a screen edge too
+    case off, hotkey, edge
 
     public var title: String {
         switch self {
         case .off: return L10n.t("Off", "끔")
-        case .edge: return L10n.t("Screen edge", "가장자리")
         case .hotkey: return L10n.t("Click + hotkey", "클릭 + 단축키")
+        case .edge: return L10n.t("Click + hotkey + screen edge", "클릭 + 단축키 + 가장자리")
         }
     }
 
@@ -151,6 +152,10 @@ public final class InputRouter {
     private var ticksSinceEnter = 0
     /// Seconds left of not trying the edge: the receiver just refused input
     private var refusedTicks = 0
+    /// Input came back by the edge: the push that brought it must not send it out again at once
+    /// Pushing the edge counts again once the pointer has been away from it
+    private var edgeArmed = true
+    static let armDepth: CGFloat = 12
     static let silenceLimit = 4
     static let refusalPause = 10
 
@@ -185,7 +190,7 @@ public final class InputRouter {
                 if !down { withheldKeys.remove(usage) }
                 return .swallow
             }
-            if down, !autorepeat, mode == .hotkey, hotkey.matches(usage: usage, modifiers: mods) {
+            if down, !autorepeat, hotkey.matches(usage: usage, modifiers: mods) {
                 withheldKeys.insert(usage)
                 enter(y: nil, reason: .hotkey)
                 return .swallow
@@ -194,7 +199,8 @@ public final class InputRouter {
             if !down, withheldButtons.remove(b) != nil { return .swallow }
             if down { localButtons.insert(b) } else { localButtons.remove(b) }
         case let .move(dx, dy):
-            guard mode == .edge, refusedTicks == 0, let g = edge, g.side == side, localButtons.isEmpty,
+            if !edgeArmed, let g = edge, g.side == side, g.depth(at: location) > InputRouter.armDepth { edgeArmed = true }
+            guard mode == .edge, edgeArmed, refusedTicks == 0, let g = edge, g.side == side, localButtons.isEmpty,
                   g.isPushing(at: location, dx: dx, dy: dy) else { break }
             enter(y: g.fraction(at: location), reason: .edge)
             return .swallow
@@ -296,7 +302,10 @@ public final class InputRouter {
         heldButtons = []
         localButtons = []
         if notify { sendControl?(.release) }
-        if let y = y, let g = edge { warp?(g.point(fraction: y)) }
+        if let y = y, let g = edge {
+            edgeArmed = false
+            warp?(g.point(fraction: y))
+        }
         onPlace?(.local)
     }
 }

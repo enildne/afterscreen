@@ -76,7 +76,8 @@ final class StreamWindow {
             if windowed {
                 mask = [.titled, .resizable, .miniaturizable]
                 level = .normal
-                behavior = [.fullScreenAuxiliary]
+                // The green button and the menu can take the window to the system's full screen
+                behavior = [.fullScreenPrimary]
                 fullScreen = false
             } else if presentation == .space {
                 mask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
@@ -114,14 +115,17 @@ final class StreamWindow {
         var toggleHUD: (() -> Void)?
         var settings: (() -> Void)?
         var returnInput: (() -> Void)?
+        var toggleFullScreen: (() -> Void)?
 
+        @objc func toggleFullScreenWindow() { toggleFullScreen?() }
         @objc func returnInputToSender() { returnInput?() }
         @objc func stopStream() { stop?() }
         @objc func toggleHeadsUp() { toggleHUD?() }
         @objc func openSettings() { settings?() }
     }
 
-    static func makeMenu(hudShown: Bool, inputHere: Bool = false, target: MenuActions?) -> NSMenu {
+    /// `fullScreen`: a window presentation's state, for its full screen item; nil: none
+    static func makeMenu(hudShown: Bool, inputHere: Bool = false, fullScreen: Bool? = nil, target: MenuActions?) -> NSMenu {
         let menu = NSMenu()
         func item(_ title: String, _ action: Selector) {
             let i = NSMenuItem(title: title, action: action, keyEquivalent: "")
@@ -130,6 +134,10 @@ final class StreamWindow {
         }
         if inputHere {
             item(L10n.t("Return the keyboard and mouse to the sender", "키보드·마우스를 송신기로 되돌리기"), #selector(MenuActions.returnInputToSender))
+            menu.addItem(.separator())
+        }
+        if let full = fullScreen {
+            item(full ? L10n.t("Exit full screen", "전체 화면 해제") : L10n.t("Full screen", "전체 화면"), #selector(MenuActions.toggleFullScreenWindow))
             menu.addItem(.separator())
         }
         item(L10n.t("Stop the stream", "스트림 중지"), #selector(MenuActions.stopStream))
@@ -364,9 +372,11 @@ final class StreamWindow {
         actions.stop = { [weak self] in self?.onExitRequest?() }
         actions.toggleHUD = { [weak self] in self?.toggleHUD() }
         actions.settings = { [weak self] in self?.onSettingsRequest?() }
+        actions.toggleFullScreen = { [weak self] in self?.window?.toggleFullScreen(nil) }
         view.menuProvider = { [weak self] in
             guard let self = self else { return nil }
-            return StreamWindow.makeMenu(hudShown: !self.hud.isHidden, inputHere: self.inputHere, target: self.actions)
+            let full = self.windowed ? self.window?.styleMask.contains(.fullScreen) == true : nil
+            return StreamWindow.makeMenu(hudShown: !self.hud.isHidden, inputHere: self.inputHere, fullScreen: full, target: self.actions)
         }
         hud.menuProvider = view.menuProvider
         view.onLayout = { [weak self, weak renderer] bounds, scale in
@@ -473,7 +483,9 @@ final class StreamWindow {
         }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
             guard event.type == .keyDown else {
-                if event.window != nil, event.window === self?.window { self?.onWindowClick?() }
+                // Only the left button: the right one opens the stream's menu and must not take input back
+                if event.type == .leftMouseDown, let window = self?.window, event.window === window,
+                   StreamWindow.countsAsContentClick(event.locationInWindow, content: window.contentLayoutRect) { self?.onWindowClick?() }
                 return event
             }
             return self?.handleKey(event) ?? event
@@ -482,6 +494,20 @@ final class StreamWindow {
         view.needsLayout = true
         if !style.fullScreen { powerOnWhenLit() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.claimFocus() }
+    }
+
+    /// Grabbing a corner or edge to resize, or the title bar, is not a click on the picture
+    static let edgeMargin: CGFloat = 12
+
+    static func countsAsContentClick(_ point: CGPoint, content: CGRect) -> Bool {
+        content.insetBy(dx: edgeMargin, dy: edgeMargin).contains(point)
+    }
+
+    /// Above other windows, active: input is back on the sender, whose screen this shows
+    func bringToFront() {
+        guard let window = window, window.isVisible, !window.isMiniaturized else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
     }
 
     /// Active app, key window: keys and the pointer's cursor rect

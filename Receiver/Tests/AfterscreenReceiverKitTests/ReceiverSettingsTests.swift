@@ -106,9 +106,20 @@ final class ReceiverSettingsTests: XCTestCase {
         let menu = StreamWindow.makeMenu(hudShown: false, target: nil)
         XCTAssertEqual(menu.items.map(\.title), ["Stop the stream", "Show the HUD", "", "Settings…"])
         XCTAssertEqual(StreamWindow.makeMenu(hudShown: true, target: nil).items[1].title, "Hide the HUD")
+        XCTAssertEqual(StreamWindow.makeMenu(hudShown: false, fullScreen: false, target: nil).items.first?.title, "Full screen")
+        XCTAssertEqual(StreamWindow.makeMenu(hudShown: false, fullScreen: true, target: nil).items.first?.title, "Exit full screen")
         let pointer = StreamWindow.localPointer
         XCTAssertEqual(pointer.image.size, NSSize(width: 24, height: 24))
         XCTAssertEqual(pointer.hotSpot, NSPoint(x: 12, y: 12))
+    }
+
+    func testResizingByAnEdgeIsNotAClickOnThePicture() {
+        let content = CGRect(x: 0, y: 0, width: 1000, height: 600)
+        XCTAssertTrue(StreamWindow.countsAsContentClick(CGPoint(x: 500, y: 300), content: content))
+        for p in [CGPoint(x: 2, y: 300), CGPoint(x: 998, y: 300), CGPoint(x: 500, y: 3), CGPoint(x: 500, y: 598),
+                  CGPoint(x: 1, y: 1), CGPoint(x: 999, y: 599), CGPoint(x: 500, y: 650)] {
+            XCTAssertFalse(StreamWindow.countsAsContentClick(p, content: content), "\(p)")
+        }
     }
 
     func testPresentationStyles() {
@@ -129,6 +140,7 @@ final class ReceiverSettingsTests: XCTestCase {
         XCTAssertEqual(window.mask, windowed.mask)
         XCTAssertEqual(window.level, .normal)
         XCTAssertFalse(window.fullScreen)
+        XCTAssertTrue(window.behavior.contains(.fullScreenPrimary), "the green button can take it full screen")
         let screen = NSRect(x: 100, y: 50, width: 2560, height: 1440)
         let frame = window.initialFrame(in: screen)
         XCTAssertEqual(frame.midX, screen.midX, accuracy: 1)

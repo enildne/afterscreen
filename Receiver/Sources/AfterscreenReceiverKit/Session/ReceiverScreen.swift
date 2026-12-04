@@ -24,6 +24,8 @@ public final class ReceiverScreen: StreamDisplay {
     public var onWindowClick: (() -> Void)? {
         didSet { window.onWindowClick = onWindowClick }
     }
+    /// Main queue: the stream window comes to the front, over other windows
+    public func bringToFront() { window.bringToFront() }
     /// Main queue: Return the keyboard and mouse… from the stream's menu
     public var onReturnInput: (() -> Void)? {
         didSet { window.onReturnInput = onReturnInput }

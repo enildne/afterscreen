@@ -83,6 +83,31 @@ final class InputWireTests: XCTestCase {
         XCTAssertNil(try JSONWire.decode(Welcome.self, from: Data(old.utf8)).inputInjection)
     }
 
+    func testJapaneseAndPCKeysAreMapped() {
+        // Apple JIS keyboard: Eisu is LANG2, Kana is LANG1; Ro, Yen and keypad comma are International 1, 3 and the comma
+        XCTAssertEqual(MacKeyMap.usage(forKeyCode: 102), 0x91)
+        XCTAssertEqual(MacKeyMap.usage(forKeyCode: 104), 0x90)
+        XCTAssertEqual(MacKeyMap.usage(forKeyCode: 94), 0x87)
+        XCTAssertEqual(MacKeyMap.usage(forKeyCode: 93), 0x89)
+        XCTAssertEqual(MacKeyMap.usage(forKeyCode: 95), 0x85)
+        XCTAssertEqual(MacKeyMap.keyCode(forUsage: 0x90), 104)
+        XCTAssertEqual(MacKeyMap.usage(forKeyCode: 110), 0x65, "the context menu key")
+        XCTAssertEqual(MacKeyMap.usage(forKeyCode: 90), 0x6F, "F20")
+    }
+
+    func testUsagesWithoutAMacKeyPlayAsTheKeyInTheSamePlace() {
+        XCTAssertEqual(MacKeyMap.keyCode(forUsage: 0x46), 105, "PrintScreen as F13")
+        XCTAssertEqual(MacKeyMap.keyCode(forUsage: 0x47), 107, "ScrollLock as F14")
+        XCTAssertEqual(MacKeyMap.keyCode(forUsage: 0x48), 113, "Pause as F15")
+        XCTAssertEqual(MacKeyMap.keyCode(forUsage: 0x32), 42, "Non-US # as the backslash")
+        // Never sent by a Mac, so they stay out of the Mac-to-usage direction, and never collide with the pairs
+        for s in MacKeyMap.substitutes {
+            XCTAssertFalse(MacKeyMap.pairs.contains { $0.1 == s.usage })
+        }
+        XCTAssertEqual(MacKeyMap.usage(forKeyCode: 105), 0x68, "F13 stays F13")
+        XCTAssertNil(MacKeyMap.keyCode(forUsage: 0x8A), "Henkan has no Mac key: skipped")
+    }
+
     func testMacKeyMapRoundTripsAndKnowsTheHotkey() {
         XCTAssertEqual(MacKeyMap.usage(forKeyCode: 6), 0x1D)
         XCTAssertEqual(MacKeyMap.keyCode(forUsage: 0x1D), 6)
@@ -90,7 +115,7 @@ final class InputWireTests: XCTestCase {
         XCTAssertNil(MacKeyMap.keyCode(forUsage: 0xE1))
         for (code, usage) in MacKeyMap.pairs {
             XCTAssertEqual(MacKeyMap.keyCode(forUsage: usage), code)
-            XCTAssertTrue((0x04...0x73).contains(usage))
+            XCTAssertTrue((0x04...0x73).contains(usage) || (0x85...0x91).contains(usage), "on the keyboard page, short of the modifiers")
         }
         XCTAssertEqual(Set(MacKeyMap.pairs.map(\.1)).count, MacKeyMap.pairs.count)
         XCTAssertEqual(Set(MacKeyMap.pairs.map(\.0)).count, MacKeyMap.pairs.count)

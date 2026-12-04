@@ -123,9 +123,15 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
             self?.updatePointer()
         }
         input.onMode = { [weak self] _ in self?.updatePointer() }
+        // Pushed out past the top or bottom edge: the stream, which shows the sender, comes to the front
+        input.onGiveBack = { [weak self] reason in
+            guard let self = self, reason == .edge, !self.input.side.runsVertically else { return }
+            self.screen?.bringToFront()
+        }
         // Click + hotkey: a click on the stream window brings input back to the sender
+        // With the screen edge added too, when the stream is a window
         screen?.onWindowClick = { [weak self] in
-            guard let self = self, self.input.mode == 2 else { return }
+            guard let self = self, self.input.mode == 2 || (self.input.mode == 1 && self.settings.presentation == .window) else { return }
             self.input.returnToSender(reason: .click)
         }
         screen?.onReturnInput = { [weak self] in self?.input.returnToSender(reason: .menu) }

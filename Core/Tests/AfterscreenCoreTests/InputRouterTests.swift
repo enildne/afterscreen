@@ -46,10 +46,14 @@ final class InputRouterTests: XCTestCase {
         XCTAssertEqual(r.place, .local)
     }
 
-    func testHotkeyOnlyInHotkeyMode() {
+    func testHotkeyWorksInEveryModeButOff() {
         let edge = router(.edge)
-        XCTAssertEqual(edge.handle(key(0x1D, true, flags: optionDown), at: .zero), .pass)
-        XCTAssertEqual(edge.place, .local)
+        XCTAssertEqual(edge.handle(key(0x1D, true, flags: optionDown), at: .zero), .swallow)
+        XCTAssertEqual(edge.place, .remote)
+        XCTAssertEqual(controls, [.enter(y: nil, reason: .hotkey, modifiers: 0)])
+        let off = router(.off)
+        XCTAssertEqual(off.handle(key(0x1D, true, flags: optionDown), at: .zero), .pass)
+        XCTAssertEqual(off.place, .local)
         let r = router(.hotkey)
         XCTAssertEqual(r.handle(key(0x1D, true, flags: optionDown), at: .zero), .swallow)
         XCTAssertEqual(r.place, .remote)
@@ -223,6 +227,7 @@ final class InputRouterTests: XCTestCase {
         XCTAssertEqual(InputEdge(side: .bottom, line: 800, start: 0, length: 1000).point(fraction: 1), CGPoint(x: 999, y: 798))
         XCTAssertEqual(InputEdge(side: .left, line: 0, start: 0, length: 800).point(fraction: 0.5).x, 2)
         XCTAssertEqual(InputSide.allCases.map { $0.opposite.opposite }, InputSide.allCases)
+        XCTAssertEqual(InputSide.allCases.map(\.arrival), [.left, .right, .top, .bottom], "across for the sides, the same edge for top and bottom")
     }
 
     func testRouterUsesOnlyTheChosenSide() {
@@ -325,5 +330,49 @@ final class InputRouterTests: XCTestCase {
         XCTAssertEqual(g?.start, 0)
         XCTAssertEqual(g?.length, 1400)
         XCTAssertTrue(g?.isPushing(at: CGPoint(x: 0, y: 1000), dx: -3, dy: 0) ?? false)
+    }
+
+    func testStreamedDisplayOwnFreeEdgeIsPreferred() {
+        // External monitor, the streamed display, and the laptop screen side by side
+        let ext = CGRect(x: -1920, y: 0, width: 1920, height: 1080)
+        let mac = CGRect(x: 1280, y: 0, width: 1440, height: 900)
+        let streamed = CGRect(x: 0, y: 0, width: 1280, height: 800)
+        func edge(_ s: InputSide) -> InputEdge? { InputEdge.at(s, physical: [ext, mac], virtual: [streamed]) }
+        // Bottom: nothing below the streamed display, so its bottom, not the monitor's
+        XCTAssertEqual(edge(.bottom)?.line, 800)
+        XCTAssertEqual(edge(.bottom)?.start, 0)
+        XCTAssertEqual(edge(.bottom)?.length, 1280)
+        XCTAssertEqual(edge(.top)?.line, 0)
+        // Right and left have neighbours: the outer edge of all, as before
+        XCTAssertEqual(edge(.right)?.line, 2720)
+        XCTAssertEqual(edge(.left)?.line, -1920)
+        // Without a virtual display: the physical screens
+        XCTAssertEqual(InputEdge.at(.bottom, physical: [ext, mac], virtual: [])?.line, 1080)
+    }
+
+    func testReturnedByTheBottomEdgeDoesNotGoOutAgainUntilAwayFromIt() {
+        let r = router(.edge)
+        r.edge = InputEdge(side: .bottom, line: 800, start: 0, length: 1000)
+        r.side = .bottom
+        XCTAssertEqual(r.handle(.move(dx: 0, dy: 5), at: CGPoint(x: 500, y: 799)), .swallow)
+        r.receive(.leave(y: 0.5, reason: .edge))
+        XCTAssertEqual(r.place, .local)
+        XCTAssertEqual(warps.last?.y, 798, "just inside the bottom edge")
+        XCTAssertEqual(warps.last?.x ?? 0, 500, accuracy: 1)
+        // The push that took it back carries on
+        XCTAssertEqual(r.handle(.move(dx: 0, dy: 4), at: CGPoint(x: 500, y: 799)), .pass)
+        XCTAssertEqual(r.handle(.move(dx: 0, dy: 4), at: CGPoint(x: 500, y: 799)), .pass)
+        XCTAssertEqual(r.place, .local)
+        // Away from the edge, then pushing it again goes out
+        XCTAssertEqual(r.handle(.move(dx: 0, dy: -30), at: CGPoint(x: 500, y: 760)), .pass)
+        XCTAssertEqual(r.handle(.move(dx: 0, dy: 40), at: CGPoint(x: 500, y: 799)), .swallow)
+        XCTAssertEqual(r.place, .remote)
+    }
+
+    func testHotkeyReturnLeavesTheEdgeArmed() {
+        let r = router(.edge)
+        _ = r.handle(.move(dx: 5, dy: 0), at: CGPoint(x: 999, y: 200))
+        r.returnToLocal(notify: true)
+        XCTAssertEqual(r.handle(.move(dx: 5, dy: 0), at: CGPoint(x: 999, y: 200)), .swallow)
     }
 }

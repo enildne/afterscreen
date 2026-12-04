@@ -49,6 +49,11 @@ enum InputGeometry {
         return best
     }
 
+    /// Whether `p` is at `edge`, where a push outward would leave
+    static func atEdge(_ edge: InputSide, _ p: CGPoint, screens: [CGRect]) -> Bool {
+        exit(edge, from: p, dx: edge == .right ? 1 : edge == .left ? -1 : 0, dy: edge == .bottom ? 1 : edge == .top ? -1 : 0, screens: screens) != nil
+    }
+
     /// 0...1 along `edge` when a move outward goes past it
     /// A diagonal counts by its outward part
     static func exit(_ edge: InputSide, from p: CGPoint, dx: CGFloat, dy: CGFloat, screens: [CGRect]) -> Float? {
@@ -95,7 +100,9 @@ final class InputInjector {
         didSet { if requested != oldValue { onMode?(mode) } }
     }
     var onMode: ((UInt8) -> Void)?
-    /// The sender's edge for `mode` 1; input arrives at the opposite one here, and leaves by it
+    /// This side gave input back, and why; after `onActive(false)`
+    var onGiveBack: ((InputControl.Reason) -> Void)?
+    /// The sender's edge for `mode` 1; input arrives at `side.arrival` here, and leaves by it
     private(set) var side = InputSide.right
     private(set) var active = false
 
@@ -107,6 +114,8 @@ final class InputInjector {
     var emit: (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }
 
     private var position = CGPoint.zero
+    /// Pushing out past the edge returns input; not until the pointer has left the edge it came in by
+    private var armed = true
     private var heldKeys: Set<UInt16> = []
     private var heldButtons: Set<UInt8> = []
     private var modifiers: UInt8 = 0
@@ -163,12 +172,14 @@ final class InputInjector {
         // Presses left from before, a handover's: lifted, not carried into this stretch
         liftAll()
         let all = screens()
-        if let y = y, let p = InputGeometry.entry(side.opposite, f: y, screens: all) {
+        if let y = y, let p = InputGeometry.entry(side.arrival, f: y, screens: all) {
             position = p
             warp(p)
         } else {
             position = CGEvent(source: nil)?.location ?? position
         }
+        // Top and bottom come in at the edge they leave by: the push that brought input must not take it back
+        armed = side.runsVertically
         modifiers = 0
         lastHeard = ProcessInfo.processInfo.systemUptime
         guard !active else { return }
@@ -195,6 +206,7 @@ final class InputInjector {
     private func giveBack(y: Float?, reason: InputControl.Reason) {
         deactivate()
         sendControl?(.leave(y: y, reason: reason))
+        onGiveBack?(reason)
     }
 
     /// Lifts every key and button held; the session ending, or the sender's release
@@ -221,10 +233,11 @@ final class InputInjector {
         case let .move(dx, dy):
             guard dx.isFinite, dy.isFinite else { return }
             let all = screens()
-            if mode == 1, let y = InputGeometry.exit(side.opposite, from: position, dx: CGFloat(dx), dy: CGFloat(dy), screens: all) {
+            if mode == 1, armed, let y = InputGeometry.exit(side.arrival, from: position, dx: CGFloat(dx), dy: CGFloat(dy), screens: all) {
                 return giveBack(y: y, reason: .edge)
             }
             position = InputGeometry.clamp(CGPoint(x: position.x + CGFloat(dx), y: position.y + CGFloat(dy)), to: all)
+            if !armed, !InputGeometry.atEdge(side.arrival, position, screens: all) { armed = true }
             let type: CGEventType = heldButtons.contains(0) ? .leftMouseDragged : heldButtons.contains(1) ? .rightMouseDragged
                 : heldButtons.isEmpty ? .mouseMoved : .otherMouseDragged
             post(mouse: type, button: heldButtons.first ?? 0, clicks: 0, delta: (Double(dx), Double(dy)))
@@ -243,11 +256,23 @@ final class InputInjector {
             modifiers = mods
             if down { heldKeys.insert(code) } else { heldKeys.remove(code) }
             let e = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: down)
-            e?.flags = CGEventFlags(rawValue: MacKeyMap.cgFlags(modifiers: mods))
+            e?.flags = CGEventFlags(rawValue: MacKeyMap.cgFlags(modifiers: mods) | InputInjector.keyFlags(code))
             e?.setIntegerValueField(.keyboardEventAutorepeat, value: autorepeat ? 1 : 0)
             e.map(emit)
         case let .modifiers(m):
             setModifiers(m)
+        }
+    }
+
+    /// Flags a real keyboard puts on these keys: the system's shortcuts (Control + ← → between Spaces) expect them
+    /// Arrows: numeric pad and function; navigation and function keys: function
+    static func keyFlags(_ code: UInt16) -> UInt64 {
+        let secondaryFn: UInt64 = 0x800000, numericPad: UInt64 = 0x200000
+        switch code {
+        case 123...126: return numericPad | secondaryFn
+        case 115, 116, 117, 119, 121: return secondaryFn
+        case 122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90: return secondaryFn
+        default: return 0
         }
     }
 
