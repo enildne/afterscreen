@@ -88,6 +88,8 @@ struct ReceiverSettingsView: View {
                         .tag(ReceiverSettings.Presentation.space)
                     Text(L10n.t("Cover the whole screen, menu bar and Dock included", "화면 전체 덮기 (메뉴 막대와 Dock 포함)"))
                         .tag(ReceiverSettings.Presentation.cover)
+                    Text(L10n.t("A window on \(ComputerName.current)'s desktop", "\(ComputerName.current) 데스크톱 위의 창"))
+                        .tag(ReceiverSettings.Presentation.window)
                 }
                 .pickerStyle(RadioGroupPickerStyle())
                 .labelsHidden()

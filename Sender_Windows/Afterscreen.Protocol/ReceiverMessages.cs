@@ -20,7 +20,7 @@ public sealed class ReceiverStats
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
-public enum ReceiverPresentation { space, cover }
+public enum ReceiverPresentation { space, cover, window }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
 public enum ReceiverEffect { tiles, none }

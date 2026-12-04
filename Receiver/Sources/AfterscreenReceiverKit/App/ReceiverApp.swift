@@ -166,7 +166,7 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
     /// Read per connection: screens come and go
     private func welcome(for display: ReceiverDisplay?) -> Welcome {
         let id = display?.id ?? CGMainDisplayID()
-        var hardware = HardwareInfo.welcome(name: ComputerName.current, display: id, switching: settings.matchPanelMode && !windowed)
+        var hardware = HardwareInfo.welcome(name: ComputerName.current, display: id, switching: settings.matchPanelMode && !windowed && settings.presentation != .window)
         if let o = panelOverride {
             hardware.panelPixels = o.pixels
             hardware.panelPoints = HardwareInfo.points(forPanel: o.pixels, scale: o.scale ?? HardwareInfo.backingScale(id))

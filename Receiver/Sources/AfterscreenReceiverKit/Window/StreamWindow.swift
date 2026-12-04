@@ -69,7 +69,9 @@ final class StreamWindow {
         let fullScreen: Bool
         private let windowed: Bool
 
+        /// `windowed`: the development flag; the window presentation opens the same way
         init(presentation: ReceiverSettings.Presentation, windowed: Bool) {
+            let windowed = windowed || presentation == .window
             self.windowed = windowed
             if windowed {
                 mask = [.titled, .resizable, .miniaturizable]
@@ -96,7 +98,10 @@ final class StreamWindow {
         /// The system then animates it as for any app
         /// Cover takes the whole screen at once
         func initialFrame(in screen: NSRect) -> NSRect {
-            if windowed { return NSRect(x: 80, y: 80, width: 1280, height: 760) }
+            if windowed {
+                let size = NSSize(width: min(1280, (screen.width * 0.7).rounded()), height: min(760, (screen.height * 0.7).rounded()))
+                return NSRect(x: screen.midX - size.width / 2, y: screen.midY - size.height / 2, width: size.width, height: size.height)
+            }
             guard fullScreen else { return screen }
             let size = NSSize(width: (screen.width * 0.6).rounded(), height: (screen.height * 0.6).rounded())
             return NSRect(x: screen.midX - size.width / 2, y: screen.midY - size.height / 2, width: size.width, height: size.height)
@@ -144,6 +149,26 @@ final class StreamWindow {
         }
         return NSCursor(image: image, hotSpot: NSPoint(x: 12, y: 12))
     }()
+
+    private static let windowFrameKey = "streamWindowFrame"
+
+    /// The window presentation's last content rect, to reopen where it was left
+    static var savedWindowFrame: NSRect? {
+        get {
+            guard let text = UserDefaults.standard.string(forKey: windowFrameKey) else { return nil }
+            let rect = NSRectFromString(text)
+            return rect.width > 0 && rect.height > 0 ? rect : nil
+        }
+        set { UserDefaults.standard.set(newValue.map(NSStringFromRect), forKey: windowFrameKey) }
+    }
+
+    /// `saved` where it still lies on `screen`: its centre on it, and no larger than it
+    /// nil: a screen unplugged or swapped since; the usual centred window then
+    static func restoredFrame(saved: NSRect?, on screen: NSRect) -> NSRect? {
+        guard let saved = saved, saved.width <= screen.width, saved.height <= screen.height,
+              screen.contains(NSPoint(x: saved.midX, y: saved.midY)) else { return nil }
+        return saved
+    }
 
     var onExitRequest: (() -> Void)?
     var onSettingsRequest: (() -> Void)?
@@ -253,11 +278,17 @@ final class StreamWindow {
     /// Waiting for screen frames after a mode switch
     private var opening = false
 
-    private let windowed: Bool
+    /// Whether this session's window is an ordinary one: the development flag or the window presentation
+    /// Set as a session opens; the window keeps it until it closes
+    private var windowed: Bool
+    private let developmentWindow: Bool
+    /// The window presentation remembers where it was left
+    private var savesFrame = false
 
     /// `windowed` opens a normal resizable window (development on one Mac)
     init(renderer: StreamRenderer, windowed: Bool) {
         self.windowed = windowed
+        developmentWindow = windowed
         self.renderer = renderer
         wave = TileWave(renderer: renderer)
         view.layer = root
@@ -343,6 +374,7 @@ final class StreamWindow {
             return
         }
         closeNow()
+        windowed = developmentWindow || presentation == .window
         // A new session keeps the switched mode
         restoreMode?.cancel()
         restoreMode = nil
@@ -388,7 +420,9 @@ final class StreamWindow {
         covering = !windowed && !style.fullScreen
         let target = display.flatMap { id in NSScreen.screens.first { $0.displayID == id } } ?? NSScreen.main
         let screen = target?.frame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
-        let window = makeWindow(style, frame: style.initialFrame(in: screen), on: target)
+        savesFrame = windowed && !developmentWindow
+        let frame = savesFrame ? StreamWindow.restoredFrame(saved: StreamWindow.savedWindowFrame, on: screen) : nil
+        let window = makeWindow(style, frame: frame ?? style.initialFrame(in: screen), on: target)
         // Covering tile wave: the desktop until the tiles arrive
         let reveals = covering && shownEffect == .tiles
         seeThrough(reveals)
@@ -691,7 +725,8 @@ final class StreamWindow {
         }
         container.frame = NSRect(origin: .zero, size: frame.size)
         view.frame = container.bounds
-        view.pointer = windowed ? nil : StreamWindow.localPointer
+        // The ring tells this Mac's pointer from the sender's; only the development window shows the system's
+        view.pointer = developmentWindow ? nil : StreamWindow.localPointer
         window.contentView = container
         window.invalidateCursorRects(for: view)
         let center = NotificationCenter.default
@@ -700,6 +735,12 @@ final class StreamWindow {
                 guard let window = window else { return }
                 self?.onVisibilityChange?(window.occlusionState.contains(.visible))
                 self?.reportShown()
+            },
+            center.addObserver(forName: NSWindow.didMoveNotification, object: window, queue: .main) { [weak self, weak window] _ in
+                self?.rememberFrame(of: window)
+            },
+            center.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self, weak window] _ in
+                self?.rememberFrame(of: window)
             },
             // Key once active: the ring applies, hidden till moved
             center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
@@ -717,6 +758,13 @@ final class StreamWindow {
         ]
         self.window = window
         return window
+    }
+
+    /// The content rect, as the window's initializer takes it; not while it opens or in full screen
+    private func rememberFrame(of window: NSWindow?) {
+        guard savesFrame, let window = window, window === self.window, window.isVisible,
+              !window.styleMask.contains(.fullScreen) else { return }
+        StreamWindow.savedWindowFrame = window.contentRect(forFrameRect: window.frame)
     }
 
     private func reportShown() {
