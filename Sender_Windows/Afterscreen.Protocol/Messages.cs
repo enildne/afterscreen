@@ -124,6 +124,10 @@ public sealed class Welcome
     [JsonConverter(typeof(Base64ByteArrayConverter))]
     public byte[]? HandoverToken { get; set; }
     public string? AppVersion { get; set; }
+    /// <summary>Plays the sender's keyboard and mouse: allowed and permitted. Absent from older receivers: share no input.</summary>
+    public bool? InputInjection { get; set; }
+    /// <summary>Takes StreamStop: the session goes on as input only. Absent from older receivers: keep the stream.</summary>
+    public bool? StreamPause { get; set; }
 
     [JsonIgnore]
     public double FrameRate => Math.Min(240, Math.Max(24, RefreshHz ?? 60));
@@ -202,12 +206,41 @@ public sealed class SenderStats
 
 public static class ChannelWire
 {
-    public static byte[] Encode(uint token)
+    public static byte[] Encode(uint token) => new ChannelHello(token).Encode();
+
+    public static uint Decode(ReadOnlySpan<byte> data) => ChannelHello.Decode(data).Token;
+}
+
+/// <summary>cursorChannel: u32 session token from the welcome, then optionally u8[16] senderNonce and u8[32] proof (see <see cref="InputAuth"/>).</summary>
+public sealed record ChannelHello(uint Token, byte[]? SenderNonce = null, byte[]? Proof = null)
+{
+    public byte[] Encode()
     {
-        var w = new ByteWriter(4);
-        w.U32(token);
+        var w = new ByteWriter(4 + InputAuth.NonceLength + InputAuth.ProofLength);
+        w.U32(Token);
+        if (SenderNonce is { Length: InputAuth.NonceLength } n && Proof is { Length: InputAuth.ProofLength } p)
+        {
+            w.Bytes(n);
+            w.Bytes(p);
+        }
         return w.ToArray();
     }
+
+    public static ChannelHello Decode(ReadOnlySpan<byte> data)
+    {
+        var r = new ByteReader(data);
+        var token = r.U32();
+        // A partial proof counts as none
+        if (data.Length != 4 + InputAuth.NonceLength + InputAuth.ProofLength) return new ChannelHello(token);
+        return new ChannelHello(token, r.Bytes(InputAuth.NonceLength).ToArray(), r.Bytes(InputAuth.ProofLength).ToArray());
+    }
+
+    public bool Equals(ChannelHello? other) =>
+        other is not null && Token == other.Token
+        && (SenderNonce ?? Array.Empty<byte>()).AsSpan().SequenceEqual(other.SenderNonce ?? Array.Empty<byte>())
+        && (Proof ?? Array.Empty<byte>()).AsSpan().SequenceEqual(other.Proof ?? Array.Empty<byte>());
+
+    public override int GetHashCode() => Token.GetHashCode();
 }
 
 public static class CursorWire

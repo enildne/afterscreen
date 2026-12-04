@@ -353,6 +353,8 @@ public sealed partial class SenderSession
 
                 try { _cursorConn?.Dispose(); } catch { /* ignore */ }
                 _cursorConn = null;
+                _cursorKey = null;
+                OnCursorLink(null, null);
                 if (Snapshot.Peer?.ChannelToken is { } tok and not 0)
                     _ = OpenCursorChannelAsync(tok);
 
