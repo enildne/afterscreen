@@ -1,4 +1,5 @@
 import CoreGraphics
+import CryptoKit
 import Foundation
 import AfterscreenCore
 
@@ -20,10 +21,20 @@ public enum InputStatus: Equatable {
 /// Main queue only
 final class InputSession {
     /// The cursor channel; nil while it is down
+    /// The cursor channel's key (see `InputAuth`); a channel without one carries no input
+    /// Set before `link`: each channel starts its counters again
+    var key: SymmetricKey? {
+        didSet {
+            sealer = key.map { InputAuth.Sealer(key: $0, direction: .senderToReceiver) }
+            opener = key.map { InputAuth.Opener(key: $0, direction: .receiverToSender) }
+        }
+    }
+    private var sealer: InputAuth.Sealer?
+    private var opener: InputAuth.Opener?
     var link: Connection? {
         didSet {
             guard link !== oldValue else { return }
-            router.available = link != nil && receiverPlays && capture.isRunning
+            router.available = link != nil && key != nil && receiverPlays && capture.isRunning
             refresh()
         }
     }
@@ -45,8 +56,8 @@ final class InputSession {
         router.hotkey = hotkey
         router.side = side
         router.mode = mode
-        router.sendEvent = { [weak self] in self?.link?.send(Message(type: .inputEvent, payload: InputWire.encode($0))) }
-        router.sendControl = { [weak self] in self?.link?.send(Message(type: .inputControl, payload: InputWire.encode($0))) }
+        router.sendEvent = { [weak self] in self?.send(.inputEvent, InputWire.encode($0)) }
+        router.sendControl = { [weak self] in self?.send(.inputControl, InputWire.encode($0)) }
         router.warp = { CGWarpMouseCursorPosition($0) }
         router.onPlace = { [weak self] place in
             // Holding back mouse events does not stop the pointer: the system moves it from the raw device
@@ -91,7 +102,7 @@ final class InputSession {
     /// Starts the tap once the mode, receiver and permissions allow
     private func attach() {
         guard router.mode != .off, receiverPlays, !capture.isRunning, InputPermissions.granted, capture.start() else { return }
-        router.available = link != nil
+        router.available = link != nil && key != nil
     }
 
     func stop() {
@@ -114,8 +125,18 @@ final class InputSession {
         refresh()
     }
 
+    private func send(_ type: MessageType, _ payload: Data) {
+        guard let link = link, sealer != nil, let sealed = sealer?.seal(type, payload) else {
+            // A spent counter: this channel is done; input stays here until a new one
+            if link != nil, sealer != nil { router.available = false }
+            return
+        }
+        link.send(Message(type: type, payload: sealed))
+    }
+
     func receive(_ m: Message) {
-        guard m.type == .inputControl, let control = try? InputWire.decodeControl(m.payload) else { return }
+        guard m.type == .inputControl, let payload = opener?.open(m.type, m.payload),
+              let control = try? InputWire.decodeControl(payload) else { return }
         router.receive(control)
     }
 

@@ -122,9 +122,12 @@ public final class SenderSession {
     private var fallback: [Route] = []
     /// Cursor and audio channel; never waits behind queued frames
     /// Main connection is the fallback
+    /// Key of the cursor channel, from its proof; nil when it has none
+    private var cursorKey: SymmetricKey?
     private var cursorConnection: Connection? {
         didSet {
             routeSound()
+            input?.key = cursorConnection == nil ? nil : cursorKey
             input?.link = cursorConnection
         }
     }
@@ -1203,6 +1206,7 @@ public final class SenderSession {
         let input = InputSession(mode: inputMode, hotkey: inputHotkey, side: inputSide, receiverPlays: welcome.inputInjection == true,
                                  virtualDisplays: { [weak self] in self?.display.map { [$0.displayID] } ?? [] })
         input.onStatus = { [weak self] status in self?.update { $0.inputStatus = status } }
+        input.key = cursorConnection == nil ? nil : cursorKey
         input.link = cursorConnection
         input.start()
         self.input = input
@@ -1212,6 +1216,20 @@ public final class SenderSession {
     /// On failure, the cursor stays on the main connection
     private func openCursorChannel(token: UInt32) {
         guard let route = route, token != 0 else { return }
+        // The proof ties the channel to this session: the secret of a handover, never sent
+        // No key to prove (not paired yet): a channel for the cursor only
+        var hello = ChannelHello(token: token)
+        var channelKey: SymmetricKey?
+        if let welcome = snapshot.peer, let handover = welcome.handoverToken {
+            let pairingKey = welcome.auth == nil ? nil : welcome.receiverID.flatMap { pairings.key(for: $0) }
+            if welcome.auth == nil || pairingKey != nil {
+                let secret = Handover.secret(key: pairingKey, token: handover)
+                let nonce = Pairing.nonce()
+                hello.senderNonce = nonce
+                hello.proof = InputAuth.channelProof(secret: secret, token: token, senderNonce: nonce)
+                channelKey = InputAuth.channelKey(secret: secret, senderNonce: nonce)
+            }
+        }
         Connection.connect(host: route.address, port: target.port,
                            interfaceName: route.kind == .loopback ? nil : route.interface, timeout: 2) { [weak self] result in
             DispatchQueue.main.async {
@@ -1222,7 +1240,8 @@ public final class SenderSession {
                 }
                 c.onMessage = { [weak self] m in self?.input?.receive(m) }
                 c.start(queue: .main)
-                c.send(Message(type: .cursorChannel, payload: ChannelWire.encode(token)))
+                c.send(Message(type: .cursorChannel, payload: hello.encode()))
+                self.cursorKey = channelKey
                 self.cursorConnection = c
             }
         }
