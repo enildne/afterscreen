@@ -170,6 +170,26 @@ final class InputInjectorTests: XCTestCase {
         XCTAssertTrue(warps.isEmpty)
     }
 
+    func testBottomEdgeComesOutOfTheStreamWindowsBottom() {
+        var warps: [CGPoint] = []
+        let (i, _, _) = injector(allowed: true)
+        i.warp = { warps.append($0) }
+        i.streamArea = { CGRect(x: 100, y: 100, width: 800, height: 400) }
+        i.control(.mode(1, side: .bottom))
+        i.control(.enter(y: 0.5, reason: .edge, modifiers: 0))
+        XCTAssertEqual(warps.count, 1)
+        XCTAssertEqual(warps[0].y, 498, accuracy: 0.01, "just inside the window's bottom, not the screen's")
+        XCTAssertEqual(warps[0].x, 100 + 0.5 * 799, accuracy: 0.01)
+        // Back to the sender is by the screen's bottom, not the window's
+        i.play(.move(dx: 0, dy: 3))
+        i.play(.move(dx: 0, dy: 3))
+        XCTAssertTrue(i.active, "the window's bottom does not give it back")
+        // Back to the sender is by the screen's bottom, not the window's
+        i.play(.move(dx: 0, dy: 3))
+        i.play(.move(dx: 0, dy: 3))
+        XCTAssertTrue(i.active, "the window's bottom does not give it back")
+    }
+
     func testArrowsAndFunctionKeysCarryTheFlagsARealKeyboardGives() {
         XCTAssertEqual(InputInjector.keyFlags(123), 0xA00000, "left arrow: numeric pad and function")
         XCTAssertEqual(InputInjector.keyFlags(126), 0xA00000)

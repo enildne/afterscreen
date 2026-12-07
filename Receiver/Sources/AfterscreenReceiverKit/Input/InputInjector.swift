@@ -154,6 +154,14 @@ final class InputInjector {
         return ids.prefix(Int(count)).map { CGDisplayBounds($0) }
     }
 
+    /// Where input comes in along a bottom or top edge: the picture's own rect, so it comes out of the stream
+    /// window's edge; else all the screens. Leaving is by the screens' edge either way
+    private func entryArea(_ all: [CGRect]) -> [CGRect] {
+        guard !side.runsVertically, let r = streamArea?(), r.width > 0, r.height > 0 else { return all }
+        let inside = r.intersection(all.reduce(CGRect.null) { $0.union($1) })
+        return inside.isNull || inside.width < 1 || inside.height < 1 ? all : [inside]
+    }
+
     func control(_ c: InputControl) {
         switch c {
         case let .enter(y, _, _):
@@ -189,7 +197,7 @@ final class InputInjector {
         // Presses left from before, a handover's: lifted, not carried into this stretch
         liftAll()
         let all = screens()
-        if let y = y, let p = InputGeometry.entry(side.arrival, f: y, screens: all) {
+        if let y = y, let p = InputGeometry.entry(side.arrival, f: y, screens: entryArea(all)) {
             position = p
             warp(p)
         } else {
