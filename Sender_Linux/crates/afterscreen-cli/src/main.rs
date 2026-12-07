@@ -26,7 +26,7 @@ const USAGE: &str = "usage:
   afterscreen discover [seconds]
   afterscreen pair <host> <port> [--code 123456] [--peer <receiver-id>]
   afterscreen probe <host> <port> [--peer <receiver-id>]
-  afterscreen stream <host> <port> [--peer <id>] [--connector eDP-1|virtual:2880x1620] [--fps 60] [--path auto|tile|hybrid] [--gpu on|off] [--record file] [--brightness on] [--brightness-file f] [--sound on] [--sound-file f] [--language korean|english|off] [--seconds N]   (Enter stops)
+  afterscreen stream <host> <port> [--peer <id>] [--connector eDP-1|virtual:2880x1620] [--fps 60] [--path auto|tile|hybrid] [--gpu on|off] [--record file] [--input hotkey|hotkey-only [--input-only] [--input-reverse-scroll on]] [--brightness on] [--brightness-file f] [--sound on] [--sound-file f] [--language korean|english|off] [--seconds N]   (Enter stops)
   afterscreen pairs
   afterscreen replay <recording> [--png-every N] [--out dir]   (composite a --record file like the receiver; checks the protocol rules)
   afterscreen run [--name receiver | --id receiver-id] [--addr ip] [--connector eDP-1|virtual:2880x1620] [--fps 60] [--path auto|tile|hybrid] [--gpu on|off] [--sound on] [--brightness on] [--language korean|english|off]
@@ -101,6 +101,23 @@ fn pairs() -> Result<(), String> {
         println!("{name}  {id}");
     }
     Ok(())
+}
+
+/// `--input off|hotkey|hotkey-only`, `--input-hotkey alt+z`, `--input-reverse-scroll on`: keyboard and mouse
+/// sharing; `--input-file F` lets a front end change them while streaming (one line, `mode side hotkey [reverse]`).
+/// The edge mode needs the pointer's position, which a Wayland client is never given, so it is not offered here, and
+/// the side (which only an edge mode uses) is always `right`.
+fn input_hook(args: &[String]) -> Result<Option<stream::InputHook>, String> {
+    use afterscreen_input::InputSettings;
+    let file: Option<std::path::PathBuf> = flag(args, "--input-file").map(Into::into);
+    let mode = flag(args, "--input");
+    if mode.is_none() && file.is_none() { return Ok(None); }
+    let mut settings = InputSettings::parse(mode.as_deref().unwrap_or("off"), "right", flag(args, "--input-hotkey").as_deref())?;
+    settings.reverse_scroll = matches!(flag(args, "--input-reverse-scroll").as_deref(), Some("on"));
+    let start: stream::CaptureStarter = std::sync::Arc::new(|session| {
+        afterscreen_evdev::start(session).map(|c| Box::new(c) as Box<dyn std::any::Any + Send>)
+    });
+    Ok(Some(stream::InputHook { settings, platform: std::sync::Arc::new(afterscreen_evdev::EvdevPlatform), start, file }))
 }
 
 fn flag(args: &[String], name: &str) -> Option<String> {
@@ -187,6 +204,7 @@ fn session_once(host: IpAddr, port: u16, peer: Option<String>, args: &[String], 
             None => Some("korean"),
         };
         let opts = StreamOptions {
+            input: input_hook(args)?,
             path,
             language,
             brightness: matches!(flag(args, "--brightness").as_deref(), Some("on")),
@@ -201,7 +219,11 @@ fn session_once(host: IpAddr, port: u16, peer: Option<String>, args: &[String], 
             capacity_gbps: gbps,
             verbose: true,
         };
-        let sum = stream::stream(a, &opts, stop).map_err(|e| e.to_string())?;
+        let sum = if args.iter().any(|x| x == "--input-only") {
+            stream::input_only(a, &opts, stop)?
+        } else {
+            stream::stream(a, &opts, stop).map_err(|e| e.to_string())?
+        };
         println!("stream ended ({}): {} frames sent, {} gated, {:.1} MB", sum.ended_by, sum.frames_sent, sum.frames_gated, sum.bytes_sent as f64 / 1e6);
         return Ok(sum.ended_by);
     }

@@ -27,7 +27,7 @@ Mac Sender, Windows Sender와 같은 프로토콜(protocol 11)로 Receiver에 �
 | 밝기 | 이 PC 화면 밝기를 Receiver가 따라감(선택, 기본 꺼짐) |
 | 언어 | Receiver UI 언어를 맞춤(`korean` 기본) |
 | 통계 | Receiver HUD에 CPU, GPU, 전송량, 건너뛴 프레임, 압축률 등을 Mac Sender와 같은 정의로 표시 |
-| 재연결 | 링크가 끊기면 다시 찾아 연결. Receiver가 직접 끝낸 세션은 다시 연결하지 않음 |
+| 재연결 | 링크가 끊기면 다시 찾아 연결. Receiver가 직접 끝낸 세션은 다시 연결하지 않음. GNOME 상단의 화면 공유 표시에서 공유를 멈추면(또는 셸이 다시 시작하면) 스트림이 끝나고, `run`과 트레이는 새 캡처로 다시 연결 |
 
 ## 사전 준비
 
@@ -114,6 +114,22 @@ Receiver 설정에서 "이더넷·Wi-Fi는 페어링한 Mac만"을 켜면, 케�
 ### 소리
 
 설정의 "소리를 수신기로"(또는 `--sound on`)를 켜면 이 PC의 기본 출력이 재생하는 소리를 Receiver에서 재생합니다. 이 PC의 출력은 그동안 음소거되고, 끄거나 스트림이 끝나면 원래대로 돌아옵니다. 비정상 종료로 음소거가 남으면 다음 시작 때 복구합니다. Receiver의 소리 크기는 Receiver 자체 볼륨을 따릅니다.
+
+### 키보드와 마우스 공유
+
+`--input hotkey`(단축키와 Receiver 창 클릭) 또는 `--input hotkey-only`(단축키만)로 이 PC의 키보드와 마우스를 Receiver에서 쓸 수 있습니다. 기본 단축키는 Alt+Z(`--input-hotkey`로 변경)이고, `--input-reverse-scroll on`으로 Receiver에서의 마우스 스크롤 방향을 반대로 할 수 있습니다(웹 화면의 "마우스 스크롤 반전"). 가장자리 모드가 없는 Linux에서는 Receiver 창이 있는 쪽을 정할 필요가 없어서 그 설정은 없습니다. Receiver가 입력 재생을 켜 두어야 하고(그렇지 않으면 "Receiver가 입력을 받지 않음"이라고 알리고 아무것도 가로채지 않습니다), 입력은 세션 비밀로 서명되어 인증된 연결로만 갑니다.
+
+Receiver에 입력이 있는 동안 누른 수식키(Windows 키, Alt 등)는 이 PC로 전달하지 않습니다. 전달하면 Windows+C마다 이 PC의 개요 화면이 열립니다. 넘기기 전에 이 PC에서 이미 눌려 있던 수식키(단축키의 Alt)는 뗄 때 이 PC로 전달해서 눌린 채로 남지 않게 합니다.
+
+**화면 없이 입력만 공유**: `afterscreen stream <host> <port> --input hotkey --input-only`는 화면 캡처와 인코더 없이 연결하고 입력 채널만 엽니다. GNOME Mutter의 ScreenCast가 없는 데스크톱(Cinnamon 등)이나 입력만 시험할 때 씁니다. 연결 유지를 위해 1초마다 Receiver에 신호를 보내며, Receiver가 입력을 재생하지 않으면 이유를 알리고 끝납니다. 웹 화면과 트레이는 화면을 보내는 스트림만 시작합니다.
+
+캡처는 evdev입니다. `/dev/input`의 키보드와 마우스를 잡고(grab) 가상 장치(uinput)로 되돌려 줍니다. 그래서 `/dev/input/event*`와 `/dev/uinput`을 열 권한(root, 또는 `input` 그룹과 uinput용 udev 규칙)이 필요합니다. 프로세스가 끝나면 장치는 자동으로 풀립니다.
+
+한계:
+- 가장자리 모드(`--input edge`)는 없습니다. Wayland에서는 클라이언트가 포인터의 화면 위치를 알 수 없습니다.
+- 절대 좌표 장치(터치패드, 태블릿)는 건드리지 않습니다. Receiver에 입력이 있는 동안에도 이 PC의 포인터를 움직입니다.
+- 입력만 공유할 때(화면 없이) Receiver 쪽 알림은 표시되지 않습니다.
+- 실제 하드웨어에서의 키보드·마우스 확인은 uinput 가상 장치로 한 통합 시험(`cargo test -p afterscreen-evdev` 뒤 root로 `--ignored` 실행)까지입니다.
 
 ### 부팅 시 자동 시작 (선택)
 
