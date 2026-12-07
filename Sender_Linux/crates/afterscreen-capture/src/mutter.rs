@@ -74,6 +74,9 @@ impl MonitorCapture {
         let want_size = match &target { Target::Virtual { width, height } => Some((*width, *height)), _ => None };
         let (node_tx, node_rx) = mpsc::channel::<Result<u32, CaptureError>>();
         let (stop_dbus, stop_dbus_rx) = mpsc::channel::<()>();
+        let mailbox = Mailbox::with_sink(sink.clone());
+        let cursor_box = CursorMailbox::new();
+        let (watch_mb, watch_cb) = (mailbox.clone(), cursor_box.clone());
 
         // The session lives as long as this thread holds the D-Bus connection.
         let dbus_thread = thread::Builder::new().name("as-mutter".into()).spawn(move || {
@@ -93,6 +96,15 @@ impl MonitorCapture {
                 let stream = Proxy::new(&conn, "org.gnome.Mutter.ScreenCast", stream_path.to_owned(),
                     "org.gnome.Mutter.ScreenCast.Stream").map_err(dbus)?;
                 let mut added = stream.receive_signal("PipeWireStreamAdded").map_err(dbus)?;
+                // GNOME ends the session when the user stops sharing from the top bar, or the shell restarts. The
+                // PipeWire stream then only goes quiet, which looks like a still screen, so close the mailboxes
+                // here: the stream loop sees "stream closed" and ends instead of pinging a frozen picture.
+                let mut closed = session.receive_signal("Closed").map_err(dbus)?;
+                thread::Builder::new().name("as-mutter-closed".into()).spawn(move || {
+                    let _ = closed.next(); // a signal, or the connection going away
+                    watch_mb.close();
+                    watch_cb.close();
+                }).map_err(dbus)?;
                 let _: () = session.call("Start", &()).map_err(dbus)?;
                 let msg = added.next().ok_or_else(|| CaptureError::DBus("no PipeWireStreamAdded".into()))?;
                 let node: u32 = msg.body().deserialize().map_err(dbus)?;
@@ -111,8 +123,6 @@ impl MonitorCapture {
 
         let node_id = node_rx.recv().map_err(|_| CaptureError::DBus("session thread died".into()))??;
 
-        let mailbox = Mailbox::with_sink(sink.clone());
-        let cursor_box = CursorMailbox::new();
         let (stop_pw, stop_pw_rx) = pw::channel::channel::<()>();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), CaptureError>>();
         let mb = mailbox.clone();
