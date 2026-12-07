@@ -13,6 +13,8 @@ afterscreen-protocol = { path = "../afterscreen-protocol" }
 afterscreen-transport = { path = "../afterscreen-transport" }
 afterscreen-discovery = { path = "../afterscreen-discovery" }
 afterscreen-sender = { path = "../afterscreen-sender" }
+afterscreen-input = { path = "../afterscreen-input" }
+afterscreen-evdev = { path = "../afterscreen-evdev" }
 afterscreen-capture = { path = "../afterscreen-capture" }
 afterscreen-tiles = { path = "../afterscreen-tiles" }
 libc = "0.2"

@@ -49,6 +49,8 @@ pub struct Admitted {
     pub conn: Connection,
     pub reader: FrameReader<TcpStream>,
     pub welcome: Welcome,
+    /// The key this receiver is paired under, when there is one: input is signed with a secret made from it.
+    pub pairing_key: Option<Vec<u8>>,
 }
 
 pub struct ConnectOptions<'a> {
@@ -144,7 +146,7 @@ pub fn connect(
                     return Err(SessionError::Protocol(w.protocol_version));
                 }
                 let Some(auth) = w.auth.clone() else {
-                    return Ok(Admitted { conn, reader, welcome: w });
+                    return Ok(Admitted { conn, reader, welcome: w, pairing_key: None });
                 };
                 let rid = w.receiver_id.clone().ok_or(SessionError::NoReceiverId)?;
                 let t = Transcript {
@@ -189,7 +191,7 @@ pub fn connect(
                     return Err(SessionError::Auth("receiver proof mismatch"));
                 }
                 drop(keepalive);
-                return Ok(Admitted { conn, reader, welcome: w });
+                return Ok(Admitted { conn, reader, welcome: w, pairing_key: Some(key) });
             }
             MessageType::Paired => {
                 let (w, p) = (welcome.take(), pending.take());
@@ -203,7 +205,7 @@ pub fn connect(
                 let rid = w.receiver_id.clone().ok_or(SessionError::NoReceiverId)?;
                 store.save(&key, &rid, &w.name).map_err(SessionError::Store)?;
                 drop(keepalive);
-                return Ok(Admitted { conn, reader, welcome: w });
+                return Ok(Admitted { conn, reader, welcome: w, pairing_key: Some(key) });
             }
             MessageType::PairWrong => {
                 wrong += 1;

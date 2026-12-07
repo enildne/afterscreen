@@ -61,7 +61,7 @@ pre{margin:0;max-height:220px;overflow:auto;font:12px/1.4 ui-monospace,monospace
 </div>
 
 <div class="card">
-  <h2>설정 <span class="sub">(밝기 따라가기·소리는 바로, 나머지는 다음 연결부터 적용)</span></h2>
+  <h2>설정 <span class="sub">(밝기 따라가기·소리·키보드/마우스 공유는 바로, 나머지는 다음 연결부터 적용)</span></h2>
   <div class="form">
     <label for="display">화면</label>
     <select id="display"><option value="extend">확장 모니터 (가상)</option><option value="mirror">기존 화면 미러링</option></select>
@@ -73,10 +73,15 @@ pre{margin:0;max-height:220px;overflow:auto;font:12px/1.4 ui-monospace,monospace
     <label for="gpu">GPU 타일 처리</label><input type="checkbox" id="gpu">
     <label for="brightness">밝기 따라가기</label><input type="checkbox" id="brightness">
     <label for="sound">소리를 수신기로</label><input type="checkbox" id="sound">
+    <label for="input">키보드·마우스 공유</label>
+    <select id="input"><option value="off">끄기</option><option value="hotkey">단축키 + 수신기 창 클릭</option><option value="hotkey-only">단축키만</option></select>
+    <label for="inputscroll" id="inputscrolll">마우스 스크롤 반전</label><input type="checkbox" id="inputscroll">
+    <label for="inputhotkey" id="inputhotkeyl">단축키</label><input type="text" id="inputhotkey" placeholder="alt+z">
     <label for="language">수신기 언어</label>
     <select id="language"><option value="korean">한국어</option><option value="english">English</option><option value="off">보내지 않음</option></select>
   </div>
   <div style="margin-top:12px"><button class="primary" id="save">저장</button> <span id="saved" class="sub"></span></div>
+  <div class="note">키보드·마우스 공유: 단축키는 ctrl, alt, shift, super 중 하나 이상과 키를 +로 잇습니다(예: alt+z, ctrl+shift+f5). 수신기에서 입력 재생을 허용하고 손쉬운 사용 권한을 줘야 하며, 페어링한 수신기나 케이블 연결에서만 동작합니다. 이 PC에서는 /dev/input과 /dev/uinput을 열 권한이 필요합니다. 가장자리로 넘어가기는 Wayland에서 포인터 위치를 알 수 없어 지원하지 않고, 터치패드는 공유 중에도 이 PC를 움직입니다.</div>
   <div class="note">밝기 따라가기를 켜면 수신기 화면 밝기가 이 PC에 맞춰 바뀝니다. 소리를 켜면 이 PC의 소리는 음소거되고 수신기에서만 나옵니다(끄거나 연결이 끝나면 원래대로 복구).</div>
 </div>
 
@@ -99,11 +104,13 @@ let formLoaded = false, editing = false; const prefAddr = {};
 function fillForm(s) {
   $('display').value = s.display; $('size').value = s.size; $('connector').value = s.connector; $('fps').value = s.fps;
   $('path').value = s.path; $('gpu').checked = s.gpu; $('brightness').checked = s.brightness; $('sound').checked = s.sound; $('language').value = s.language;
+  $('input').value = s.input || 'off'; $('inputscroll').checked = !!s.input_reverse_scroll; $('inputhotkey').value = s.input_hotkey || 'alt+z';
   showDisplayFields();
 }
 function showDisplayFields() {
   const ext = $('display').value === 'extend';
   $('size').hidden = $('sizel').hidden = !ext; $('connector').hidden = $('connl').hidden = ext;
+  $('inputscroll').hidden = $('inputscrolll').hidden = $('inputhotkey').hidden = $('inputhotkeyl').hidden = $('input').value === 'off';
 }
 const f1 = v => v == null ? '-' : (Math.round(v * 10) / 10).toString();
 function stat(name, value, unit) { const d = document.createElement('div'); d.className = 'stat';
@@ -150,10 +157,12 @@ $('disconnect').onclick = async () => { try { await api('/api/disconnect', {}); 
 $('sendcode').onclick = async () => { try { await api('/api/pair', {code: $('code').value.trim()}); $('code').value = ''; } catch (e) { alert(e.message); } poll(); };
 $('code').addEventListener('keydown', e => { if (e.key === 'Enter') $('sendcode').click(); });
 $('display').onchange = showDisplayFields;
+$('input').onchange = showDisplayFields;
 document.querySelector('.form').addEventListener('input', () => { editing = true; });
 $('save').onclick = async () => {
   const s = {display: $('display').value, size: $('size').value.trim(), connector: $('connector').value.trim(), fps: parseInt($('fps').value, 10),
-    path: $('path').value, gpu: $('gpu').checked, brightness: $('brightness').checked, sound: $('sound').checked, language: $('language').value};
+    path: $('path').value, gpu: $('gpu').checked, brightness: $('brightness').checked, sound: $('sound').checked, language: $('language').value,
+    input: $('input').value, input_reverse_scroll: $('inputscroll').checked, input_hotkey: $('inputhotkey').value.trim()};
   try { await api('/api/settings', s); $('saved').textContent = '저장했습니다'; editing = false; } catch (e) { $('saved').textContent = '저장하지 못했습니다: ' + e.message; }
   setTimeout(() => $('saved').textContent = '', 4000);
 };

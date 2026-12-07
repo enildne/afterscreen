@@ -82,3 +82,32 @@ fn receiver_options_applying() {
     let n = o.applying(&ReceiverOptionsChange { screen: Some("zzz".into()), ..Default::default() });
     assert_eq!(n.screen.as_deref(), Some("a"));
 }
+
+#[test]
+fn welcome_says_whether_the_receiver_plays_input() {
+    let on: Welcome = decode_json(br#"{"inputInjection":true}"#).unwrap();
+    assert!(on.plays_input());
+    // Older receivers send nothing, and a receiver with it off says false: neither plays input
+    assert!(!decode_json::<Welcome>(br#"{}"#).unwrap().plays_input());
+    assert!(!decode_json::<Welcome>(br#"{"inputInjection":false}"#).unwrap().plays_input());
+    // Nothing is written when it is not known
+    assert!(!String::from_utf8(encode_json(&Welcome::default())).unwrap().contains("inputInjection"));
+    assert!(String::from_utf8(encode_json(&on)).unwrap().contains(r#""inputInjection":true"#));
+}
+
+#[test]
+fn receiver_options_know_the_window_presentation_and_full_screen() {
+    // The Mac receiver's window presentation must not make the whole options message unreadable
+    let window: ReceiverOptions = decode_json(br#"{"presentation":"window"}"#).unwrap();
+    assert_eq!(window.presentation, ReceiverPresentation::Window);
+    assert!(!window.is_full_screen(), "a window is not full screen unless the receiver says so");
+    let full: ReceiverOptions = decode_json(br#"{"presentation":"window","fullScreen":true}"#).unwrap();
+    assert!(full.is_full_screen());
+    // Older receivers send no fullScreen: the presentation decides
+    assert!(decode_json::<ReceiverOptions>(br#"{"presentation":"space"}"#).unwrap().is_full_screen());
+    assert!(decode_json::<ReceiverOptions>(br#"{"presentation":"cover"}"#).unwrap().is_full_screen());
+    let cover_not_full: ReceiverOptions = decode_json(br#"{"presentation":"cover","fullScreen":false}"#).unwrap();
+    assert!(!cover_not_full.is_full_screen());
+    let change = ReceiverOptionsChange { presentation: Some(ReceiverPresentation::Window), ..Default::default() };
+    assert!(String::from_utf8(encode_json(&change)).unwrap().contains(r#""presentation":"window""#));
+}
