@@ -21,12 +21,19 @@ pub struct Settings {
     pub sound: bool,
     /// `korean`, `english` or `off`.
     pub language: String,
+    /// Keyboard and mouse sharing: `off`, `hotkey` (the hotkey and a click on the receiver's window) or `hotkey-only`.
+    pub input: String,
+    /// Turn the wheel and two-finger scroll around on their way to the receiver.
+    pub input_reverse_scroll: bool,
+    /// The hotkey, such as `alt+z` (at least one of ctrl, alt, shift, super).
+    pub input_hotkey: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self { display: "extend".into(), size: "2880x1620".into(), connector: "eDP-1".into(), fps: 60,
-               path: "auto".into(), gpu: true, brightness: false, sound: false, language: "korean".into() }
+               path: "auto".into(), gpu: true, brightness: false, sound: false, language: "korean".into(),
+               input: "off".into(), input_reverse_scroll: false, input_hotkey: "alt+z".into() }
     }
 }
 
@@ -45,7 +52,16 @@ impl Settings {
         if !(10..=60).contains(&self.fps) { return Err("fps: 10 to 60".into()); }
         if !matches!(self.path.as_str(), "auto" | "tile" | "hybrid") { return Err("path: auto, tile or hybrid".into()); }
         if !matches!(self.language.as_str(), "korean" | "english" | "off") { return Err("language: korean, english or off".into()); }
+        if !matches!(self.input.as_str(), "off" | "hotkey" | "hotkey-only") { return Err("input: off, hotkey or hotkey-only".into()); }
+        if let Err(e) = afterscreen_input::InputHotkey::parse(&self.input_hotkey) { return Err(e); }
         Ok(())
+    }
+
+    /// The line a running stream reads to follow the input settings (`mode side hotkey [reverse]`). The side is always
+    /// `right`: it only matters to an edge mode, which a Wayland client cannot have.
+    pub fn input_line(&self) -> String {
+        let line = format!("{} right {}", self.input, self.input_hotkey.to_lowercase().replace(' ', ""));
+        if self.input_reverse_scroll { format!("{line} reverse") } else { line }
     }
 
     /// Arguments for `afterscreen run`.
@@ -89,6 +105,26 @@ mod tests {
     }
 
     #[test]
+    fn input_sharing_goes_to_a_file_not_the_command_line() {
+        assert!(!Settings::default().to_args().join(" ").contains("--input"));
+        let s = Settings { input: "hotkey".into(), input_reverse_scroll: true, input_hotkey: "Ctrl+Alt+K".into(), ..Default::default() };
+        assert_eq!(s.input_line(), "hotkey right ctrl+alt+k reverse");
+        assert_eq!(afterscreen_input::InputSettings::from_line(&s.input_line()).map(|i| i.to_line()), Ok(s.input_line()));
+        assert_eq!(Settings::default().input_line(), "off right alt+z");
+    }
+
+    #[test]
+    fn a_settings_file_from_before_input_sharing_still_loads() {
+        let dir = std::env::temp_dir().join(format!("as-old-{}", std::process::id()));
+        let p = dir.join("settings.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&p, br#"{"fps":30,"language":"english"}"#).unwrap();
+        let s = Settings::load(&p);
+        assert_eq!((s.fps, s.input.as_str(), s.input_reverse_scroll), (30, "off", false));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn nothing_odd_reaches_the_command_line() {
         for bad in [
             Settings { size: "2880x1620; rm".into(), ..Default::default() },
@@ -98,6 +134,9 @@ mod tests {
             Settings { path: "x".into(), ..Default::default() },
             Settings { language: "ko".into(), ..Default::default() },
             Settings { display: "other".into(), ..Default::default() },
+            Settings { input: "edge".into(), ..Default::default() },
+            Settings { input_hotkey: "z".into(), ..Default::default() },
+            Settings { input_hotkey: "alt+z --x".into(), ..Default::default() },
         ] { assert!(bad.validate().is_err(), "{bad:?}"); }
         assert!(Settings::default().validate().is_ok());
     }

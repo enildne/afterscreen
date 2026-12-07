@@ -58,6 +58,22 @@ struct View {
     running: bool,
     /// (key, name) of the receivers found.
     receivers: Vec<(String, String)>,
+    /// The settings as the page keeps them, so a menu choice can send them back with one value changed.
+    settings: Value,
+}
+
+/// The sharing choices in the menu, in order: the setting's value and its label.
+const INPUT_CHOICES: [(&str, &str); 3] = [("off", "Off"), ("hotkey", "Hotkey and click on the receiver"), ("hotkey-only", "Hotkey only")];
+
+fn input_index(settings: &Value) -> usize {
+    INPUT_CHOICES.iter().position(|(v, _)| settings["input"].as_str() == Some(*v)).unwrap_or(0)
+}
+
+/// The settings with the sharing mode set (everything else as it was).
+fn with_input(settings: &Value, mode: &str) -> Value {
+    let mut s = settings.clone();
+    s["input"] = Value::String(mode.to_string());
+    s
 }
 
 fn parse_view(json: &str) -> Option<View> {
@@ -68,6 +84,7 @@ fn parse_view(json: &str) -> Option<View> {
         running: v["running"].as_bool()?,
         receivers: v["receivers"].as_array()?.iter()
             .filter_map(|r| Some((r["key"].as_str()?.to_string(), r["name"].as_str()?.to_string()))).collect(),
+        settings: v["settings"].clone(),
     })
 }
 
@@ -88,6 +105,13 @@ impl Tray {
         let body = serde_json::json!({ "key": key }).to_string();
         let (token, port) = (self.token.clone(), self.port);
         std::thread::spawn(move || { http("POST", "/api/connect", &token, &body, port); });
+    }
+
+    /// Keyboard and mouse sharing, by the page's own settings call (a running stream follows it at once).
+    fn set_input(&self, settings: &Value, mode: &str) {
+        let body = with_input(settings, mode).to_string();
+        let (token, port) = (self.token.clone(), self.port);
+        std::thread::spawn(move || { http("POST", "/api/settings", &token, &body, port); });
     }
 
     fn disconnect(&self) {
@@ -128,6 +152,26 @@ impl ksni::Tray for Tray {
                 }.into());
             } else {
                 items.push(StandardItem { label: "No receiver found yet".into(), enabled: false, ..Default::default() }.into());
+            }
+        }
+        if let Some(v) = &self.view {
+            if v.settings.is_object() {
+                let settings = v.settings.clone();
+                let hotkey = settings["input_hotkey"].as_str().unwrap_or("alt+z").to_string();
+                items.push(MenuItem::Separator);
+                items.push(SubMenu {
+                    label: "Keyboard and mouse sharing".into(),
+                    submenu: vec![
+                        RadioGroup {
+                            selected: input_index(&settings),
+                            select: Box::new(move |t: &mut Self, i: usize| t.set_input(&settings, INPUT_CHOICES[i.min(2)].0)),
+                            options: INPUT_CHOICES.iter().map(|(_, l)| RadioItem { label: (*l).into(), ..Default::default() }).collect(),
+                        }.into(),
+                        MenuItem::Separator,
+                        StandardItem { label: format!("Hotkey: {hotkey} (change it on the web page)"), enabled: false, ..Default::default() }.into(),
+                    ],
+                    ..Default::default()
+                }.into());
             }
         }
         items.push(MenuItem::Separator);
@@ -239,6 +283,17 @@ mod tests {
         assert_eq!(v.kind, "idle");
         assert_eq!(v.receivers, vec![("A".into(), "iMac".into()), ("B".into(), "Mac mini".into())]);
         assert!(parse_view("nope").is_none());
+    }
+
+    #[test]
+    fn a_menu_choice_changes_only_the_sharing_mode() {
+        let v = parse_view(r#"{"kind":"idle","label":"x","running":false,"receivers":[],"settings":{"fps":60,"input":"hotkey","input_reverse_scroll":true,"input_hotkey":"alt+z"}}"#).unwrap();
+        assert_eq!(input_index(&v.settings), 1);
+        let s = with_input(&v.settings, "off");
+        assert_eq!(s["input"], "off");
+        assert_eq!((s["fps"].as_i64(), s["input_reverse_scroll"].as_bool(), s["input_hotkey"].as_str()), (Some(60), Some(true), Some("alt+z")));
+        assert_eq!(input_index(&s), 0);
+        assert_eq!(input_index(&Value::Null), 0);
     }
 
     #[test]

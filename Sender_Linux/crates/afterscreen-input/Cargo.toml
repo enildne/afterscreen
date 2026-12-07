@@ -1,0 +1,9 @@
+[package]
+name = "afterscreen-input"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Keyboard and mouse sharing, sender side: the switching rules and the key map, with no OS code"
+
+[dependencies]
+afterscreen-protocol = { path = "../afterscreen-protocol" }

@@ -26,7 +26,13 @@ pub struct ReceiverStats {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum ReceiverPresentation { #[default] Space, Cover }
+pub enum ReceiverPresentation {
+    #[default]
+    Space,
+    Cover,
+    /// An ordinary resizable window on the desktop.
+    Window,
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,6 +64,16 @@ pub struct ReceiverOptions {
     pub effect: ReceiverEffect,
     pub on_disconnect: ReceiverOnDisconnect,
     pub launch_at_login: bool,
+    /// Whether the stream really is full screen (a window can be taken there from its menu); absent from older receivers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub full_screen: Option<bool>,
+}
+
+impl ReceiverOptions {
+    /// Full screen as the receiver says, else as its presentation implies: every presentation but a window.
+    pub fn is_full_screen(&self) -> bool {
+        self.full_screen.unwrap_or(self.presentation != ReceiverPresentation::Window)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

@@ -1,8 +1,8 @@
-> **감사의 말.** 이 프로젝트는 [lakystars/afterscreen](https://github.com/lakystars/afterscreen)을 바탕으로 합니다. iMac을 디스플레이로 되살리는 아이디어와 Receiver, Mac 송신기, 프로토콜을 만들고 MIT 라이선스로 공개해 주신 원작자분들께 깊이 감사드립니다. 이 포크는 그 위에 얹은 것이고, 원본의 저작권 고지와 라이선스는 [LICENSE](LICENSE)에 그대로 있습니다.
+> **감사의 말.** 이 프로젝트는 [lakystars/afterscreen](https://github.com/lakystars/afterscreen)을 바탕으로 합니다. iMac을 디스플레이로 되살리는 아이디어와 Receiver, Mac 송신기, 프로토콜을 만들고 MIT 라이선스로 공개해 주신 lakystars 님께 깊이 감사드립니다. 이 포크는 그 위에 얹은 것이고, 원본의 저작권 고지와 라이선스는 [LICENSE](LICENSE)에 그대로 있습니다.
 > 
 > <details><summary>English</summary>
 > 
-> **Thanks.** This project builds on [lakystars/afterscreen](https://github.com/lakystars/afterscreen). Heartfelt thanks to its authors for the idea of giving iMacs a second life as displays, for the receiver, the Mac sender and the protocol, and for releasing it under the MIT license. This fork sits on top of their work; the original copyright notice and license are kept in [LICENSE](LICENSE).
+> **Thanks.** This project builds on [lakystars/afterscreen](https://github.com/lakystars/afterscreen). Heartfelt thanks to lakystars for the idea of giving iMacs a second life as displays, for the receiver, the Mac sender and the protocol, and for releasing it under the MIT license. This fork sits on top of that work; the original copyright notice and license are kept in [LICENSE](LICENSE).
 > 
 > </details>
 
@@ -23,7 +23,7 @@ This fork adds **Windows and Linux senders** and **keyboard and mouse sharing** 
 |---|---|---|
 | **Windows Sender** | Windows PC 화면(또는 가상 확장 모니터)을 Receiver로 보냅니다. C# / .NET 8, D3D11, Media Foundation. Intel QSV와 NVIDIA 인코더. 소리, 유선·Wi-Fi 경로 선택, 트레이 앱 | [Sender_Windows/README.md](Sender_Windows/README.md) |
 | **Linux Sender** | GNOME(Wayland) 화면 또는 가상 모니터를 보냅니다. Rust. PipeWire, VA-API HEVC, Vulkan BC7 타일. 브라우저 UI와 트레이 | [Sender_Linux/README.md](Sender_Linux/README.md) |
-| **키보드·마우스 공유** | 송신기의 키보드와 마우스로 Receiver Mac을 조작합니다. 단축키, 가장자리, 클릭으로 넘기고 돌아옵니다. Mac과 Windows 송신기가 지원합니다 | [아래](#키보드마우스-공유), [프로토콜](docs/input-sharing-protocol.md) |
+| **키보드·마우스 공유** | 송신기의 키보드와 마우스로 Receiver Mac을 조작합니다. 단축키, 가장자리, 클릭으로 넘기고 돌아옵니다. Mac, Windows, Linux 송신기가 지원합니다(Linux는 가장자리 모드 없음) | [아래](#키보드마우스-공유), [프로토콜](docs/input-sharing-protocol.md) |
 | **입력만 공유** | 화면 스트림을 끄고 연결과 입력만 유지합니다 | [아래](#키보드마우스-공유) |
 | **Receiver 창** | 창 모양과 위치, 크기를 기억합니다 | |
 | **Intel QSV 튜닝** | 유선에서 필요한 만큼만 쓰는 품질 기반 비트레이트(Quality 100). 인코더 용량 측정 오류 수정 | [Sender_Windows/README.md](Sender_Windows/README.md) |
@@ -37,7 +37,7 @@ This fork adds **Windows and Linux senders** and **keyboard and mouse sharing** 
 |---|---|---|
 | **Windows Sender** | Sends a Windows PC's screen, or a virtual extended monitor, to the receiver. C# / .NET 8, D3D11, Media Foundation, Intel QSV and NVIDIA encoders, sound, wired and Wi-Fi link choice, a tray app | [Sender_Windows/README.md](Sender_Windows/README.md) |
 | **Linux Sender** | Sends a GNOME (Wayland) screen or a virtual monitor. Rust, PipeWire, VA-API HEVC, Vulkan BC7 tiles, a browser UI and tray | [Sender_Linux/README.md](Sender_Linux/README.md) |
-| **Keyboard and mouse sharing** | The sender's keyboard and mouse drive the receiver Mac; input moves by hotkey, edge or click. Supported by the Mac and Windows senders | [below](#키보드마우스-공유), [protocol](docs/input-sharing-protocol.md) |
+| **Keyboard and mouse sharing** | The sender's keyboard and mouse drive the receiver Mac; input moves by hotkey, edge or click. Supported by the Mac, Windows and Linux senders (Linux has no edge mode) | [below](#키보드마우스-공유), [protocol](docs/input-sharing-protocol.md) |
 | **Input only** | Stops the picture and keeps the connection and input | [below](#키보드마우스-공유) |
 | **Receiver window** | Remembers the window's presentation, position and size | |
 | **Intel QSV tuning** | Quality-based rate control on wired links (quality 100), so only what is needed is sent; a fix to the encoder capacity benchmark | [Sender_Windows/README.md](Sender_Windows/README.md) |
@@ -57,6 +57,7 @@ All three senders (Mac, Windows, Linux) speak the same protocol (protocol 11) to
 - **Receiver 조건**: 설정에서 입력을 허용하고 손쉬운 사용 권한이 있어야 합니다. 입력은 **신뢰하는 송신기**에서만 재생합니다. 페어링한 송신기이거나 Thunderbolt/USB 케이블로 직결한 경우이고, 이더넷은 포함하지 않습니다.
 - **인증**: 모든 입력 메시지에 서명합니다(HMAC-SHA256). 같은 네트워크의 다른 기기가 키를 보낼 수 없습니다.
 - **Windows 송신기**: 한국어 자판의 Shift+Space·Ctrl+Space 처리, 한/영·Caps Lock으로 Mac 입력 소스 전환, 휠 방향 설정, 눌린 수정키를 PC에 보이지 않게 가리기 등 Windows 쪽 사정을 따로 처리합니다. 자세한 내용과 한계는 [Sender_Windows/README.md](Sender_Windows/README.md#키보드마우스-공유)에 있습니다.
+- **Linux 송신기**: evdev로 키보드와 마우스를 잡고 uinput으로 되돌려 줍니다. Wayland에서는 포인터 위치를 알 수 없어 가장자리 모드가 없고 단축키와 클릭만 씁니다. 마우스 스크롤 방향 반전, 눌린 수식키를 PC에 보이지 않게 가리기, 화면 캡처 없이 입력만 공유하는 `--input-only`를 지원합니다. 자세한 내용과 한계는 [Sender_Linux/README.md](Sender_Linux/README.md#키보드와-마우스-공유)에 있습니다.
 - **한계**: 입력만 공유 중에는 Receiver에 "입력이 …에 있습니다" 알림이 뜨지 않습니다(Receiver가 스트림 화면 위에만 그립니다). 클립보드는 공유하지 않습니다.
 
 다른 플랫폼의 송신기를 만들 때 따를 바이트 단위 규칙(메시지 형식, 서명, 키 매핑)은 [docs/input-sharing-protocol.md](docs/input-sharing-protocol.md)에 있습니다.
@@ -73,6 +74,7 @@ The sender's keyboard and mouse drive the receiver Mac, with no separate sharing
 - **Receiver conditions**: input allowed in its settings and Accessibility permission. It plays input only for a **trusted sender**: a paired one, or one on a Thunderbolt/USB cable (Ethernet does not count).
 - **Authentication**: every input message is signed (HMAC-SHA256), so another device on the network cannot send keys.
 - **Windows sender**: handles Korean layouts' Shift+Space and Ctrl+Space, switches the Mac's input source from the Hangul and Caps Lock keys, offers wheel direction settings, and hides modifier keys pressed while the Mac has input from the PC. Details and limits: [Sender_Windows/README.md](Sender_Windows/README.md#키보드마우스-공유).
+- **Linux sender**: grabs the keyboard and mouse through evdev and passes the rest back through uinput. A Wayland client cannot know the pointer's position, so there is no edge mode: hotkey and click only. It offers reversed scroll, hides modifier keys pressed while the Mac has input from the PC, and `--input-only` to share input with no screen capture. Details and limits: [Sender_Linux/README.md](Sender_Linux/README.md#키보드와-마우스-공유).
 - **Limits**: during input only, the receiver shows no "input is on …" notice (it draws only over the stream's picture). The clipboard is not shared.
 
 Byte-level rules for senders on other platforms (message format, signing, key map): [docs/input-sharing-protocol.md](docs/input-sharing-protocol.md).

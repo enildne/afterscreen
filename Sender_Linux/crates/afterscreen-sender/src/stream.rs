@@ -15,6 +15,9 @@ use afterscreen_protocol::tile_frame::{self, TileGeometry};
 use afterscreen_protocol::wire;
 use afterscreen_tiles::{Compression, Frame as Picture, Policy, TileEncoder};
 use afterscreen_vaapi::{Device as VaDevice, DmaBufDesc, EncoderConfig, HevcEncoder};
+use afterscreen_input::{InputPlatform, InputSession, InputSettings, InputSink, InputStatus, Place, Point};
+use afterscreen_protocol::handover;
+use afterscreen_protocol::input_auth::ChannelHello;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -71,7 +74,45 @@ struct Extra {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PathChoice { #[default] Auto, Tile, Hybrid }
 
+/// Starts the capture of this PC's keyboard and mouse for a session; dropping what it returns stops it.
+pub type CaptureStarter = Arc<dyn Fn(Arc<InputSession>) -> Result<Box<dyn std::any::Any + Send>, String> + Send + Sync>;
+
+/// Keyboard and mouse sharing for the stream: what the router is asked to run, and the platform that does the rest.
+pub struct InputHook {
+    pub settings: InputSettings,
+    pub platform: Arc<dyn InputPlatform>,
+    pub start: CaptureStarter,
+    /// A file holding one line, `mode side hotkey` (see `InputSettings::from_line`), read twice a second: lets a
+    /// front end change input sharing while streaming. When it holds a valid line it wins over `settings`.
+    pub file: Option<std::path::PathBuf>,
+}
+
+/// The session's sink: signed messages go out on the cursor channel only (never behind picture data).
+struct ChannelSink {
+    route: Arc<Mutex<Option<afterscreen_transport::SendHandle>>>,
+    platform: Arc<dyn InputPlatform>,
+    verbose: bool,
+}
+
+impl InputSink for ChannelSink {
+    fn send(&mut self, kind: MessageType, payload: Vec<u8>) {
+        if let Some(tx) = self.route.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            tx.send(&Frame::new(kind, payload));
+        }
+    }
+    fn warp(&mut self, to: Point) { self.platform.warp(to); }
+    fn place(&mut self, place: Place) { self.platform.place(place); }
+    fn status(&mut self, status: InputStatus) {
+        if self.verbose { println!("input sharing: {status:?}"); }
+    }
+    fn received(&mut self, control: &afterscreen_protocol::input::InputControl) {
+        if self.verbose { println!("input sharing: receiver says {control:?}"); }
+    }
+}
+
 pub struct StreamOptions {
+    /// Keyboard and mouse sharing; `None` leaves it out.
+    pub input: Option<InputHook>,
     pub path: PathChoice,
     /// The UI language the receiver should follow, as its `Language` raw value ("english" or "korean");
     /// `None` leaves the receiver's language alone.
@@ -131,8 +172,103 @@ impl CompressionPolicy {
     }
 }
 
+/// Keyboard and mouse sharing without a picture: no screen capture, no encoder, no Config. The session is admitted,
+/// the signed cursor channel is opened, and the input capture runs until `stop`, `opts.duration`, or the receiver
+/// ends the connection. For a PC that cannot capture its screen (no Mutter ScreenCast) or to test input alone.
+pub fn input_only(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Result<StreamSummary, String> {
+    let Admitted { conn, reader, welcome, pairing_key } = a;
+    let hook = opts.input.as_ref().ok_or("input-only needs --input hotkey|hotkey-only")?;
+    let token = welcome.channel_token;
+    if token == 0 { return Err("the receiver offers no input channel (channel token 0)".into()); }
+    let secret = welcome.handover_token.as_deref().map(|t| handover::secret(pairing_key.as_deref(), t))
+        .ok_or("the receiver gave no session secret, so input cannot be signed")?;
+    if !welcome.plays_input() { return Err("the receiver does not play input (turn it on in the Receiver's settings)".into()); }
+
+    let route: Arc<Mutex<Option<afterscreen_transport::SendHandle>>> = Arc::new(Mutex::new(None));
+    let session = Arc::new(InputSession::new(
+        Box::new(ChannelSink { route: route.clone(), platform: hook.platform.clone(), verbose: true }),
+        hook.settings, true));
+
+    let peer = conn.peer_addr().map_err(|e| format!("peer address: {e}"))?;
+    let (chan, mut chan_reader) = Connection::from_addr(peer, Duration::from_secs(3)).map_err(|e| format!("input channel: {e}"))?;
+    let hello = ChannelHello::proven(&secret, token, rand::random());
+    chan.send(&Frame::new(MessageType::CursorChannel, hello.encode()));
+    let nonce = hello.proof.as_ref().map(|(n, _)| n.clone()).ok_or("no channel proof")?;
+    *route.lock().unwrap() = Some(chan.sender());
+    session.set_channel(Some((&secret, &nonce)));
+    println!("input-only: channel open to {peer}, no picture is sent");
+
+    let ended: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    {
+        let (session, route, ended) = (session.clone(), route.clone(), ended.clone());
+        thread::Builder::new().name("as-input-chan".into()).spawn(move || {
+            let reason = loop {
+                match chan_reader.next() {
+                    Ok(Some(f)) if f.kind == MessageType::InputControl => session.receive(&f.payload),
+                    Ok(Some(f)) if f.kind == MessageType::Bye => {
+                        break format!("receiver: {}", decode_json::<Bye>(&f.payload).unwrap_or_default().reason);
+                    }
+                    Ok(Some(_)) => {}
+                    Ok(None) => break "input channel closed by the receiver".to_string(),
+                    Err(e) => break format!("input channel read: {e}"),
+                }
+            };
+            *route.lock().unwrap() = None;
+            session.set_channel(None);
+            *ended.lock().unwrap() = Some(reason);
+        }).map_err(|e| e.to_string())?;
+    }
+    {
+        let (ended, tx) = (ended.clone(), conn.sender());
+        let mut reader = reader;
+        thread::Builder::new().name("as-read".into()).spawn(move || {
+            let reason = loop {
+                match reader.next() {
+                    Ok(Some(f)) => match f.kind {
+                        MessageType::Ping => tx.send(&Frame::new(MessageType::Pong, f.payload)),
+                        MessageType::Bye => break format!("receiver: {}", decode_json::<Bye>(&f.payload).unwrap_or_default().reason),
+                        _ => {}
+                    },
+                    Ok(None) => break "receiver closed the connection".to_string(),
+                    Err(e) => break format!("read: {e}"),
+                }
+            };
+            *ended.lock().unwrap() = Some(reason);
+        }).map_err(|e| e.to_string())?;
+    }
+
+    // The capture runs while sharing is on; a failure to start it ends the session rather than leaving it idle.
+    let mut capture: Option<Box<dyn std::any::Any + Send>> = None;
+    if hook.settings.mode != afterscreen_input::InputSharingMode::Off {
+        match (hook.start)(session.clone()) {
+            Ok(c) => { capture = Some(c); session.set_capture_running(true); }
+            Err(e) => return Err(format!("input capture not started: {e}")),
+        }
+    }
+    let started = Instant::now();
+    let mut last_tick = Instant::now();
+    let reason = loop {
+        if stop.load(Ordering::Relaxed) { break "stopped".to_string(); }
+        if let Some(d) = opts.duration { if started.elapsed() >= d { break "duration elapsed".to_string(); } }
+        if let Some(r) = ended.lock().unwrap().clone() { break r; }
+        if last_tick.elapsed() >= Duration::from_secs(1) {
+            last_tick = Instant::now();
+            session.tick();
+            // The receiver drops a main connection that is silent for 4 s; a stream pings every second too.
+            conn.send(&Frame::new(MessageType::Ping, (started.elapsed().as_millis() as u64).to_le_bytes().to_vec()));
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    drop(capture.take()); // releases the keyboard and mouse
+    session.set_capture_running(false);
+    session.set_channel(None);
+    conn.send(&Frame::new(MessageType::Bye, encode_json(&Bye { reason: "input-only done".into(), ..Default::default() })));
+    conn.close_after_flush("done");
+    Ok(StreamSummary { ended_by: reason, ..Default::default() })
+}
+
 pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Result<StreamSummary, StreamError> {
-    let Admitted { conn, reader, welcome } = a;
+    let Admitted { conn, reader, welcome, pairing_key } = a;
     let target = Target::parse(&opts.connector).map_err(|e| StreamError::Capture(CaptureError::DBus(e)))?;
     let gpu_sink: Option<Arc<GpuSink>> = if opts.gpu && std::env::var_os("AFTERSCREEN_NO_GPU").is_none() {
         match GpuSink::new() {
@@ -202,7 +338,58 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
     // Where sound goes: the cursor channel when there is one (never behind picture data), else the main link.
     let audio_route: Arc<Mutex<Option<afterscreen_transport::SendHandle>>> = Arc::new(Mutex::new(None));
     crate::sound::restore_leftover();
+    // Input sharing: signed with the session's secret, over a cursor channel that proved it.
+    let input_route: Arc<Mutex<Option<afterscreen_transport::SendHandle>>> = Arc::new(Mutex::new(None));
+    let input_secret: Option<Vec<u8>> = welcome.handover_token.as_deref().map(|t| handover::secret(pairing_key.as_deref(), t));
+    let input_session: Option<Arc<InputSession>> = opts.input.as_ref().map(|h| {
+        let sink = ChannelSink { route: input_route.clone(), platform: h.platform.clone(), verbose: opts.verbose };
+        Arc::new(InputSession::new(Box::new(sink), h.settings, welcome.plays_input()))
+    });
+    // The capture runs while sharing is on, and is started and stopped as the settings change
+    let input_capture: Arc<Mutex<Option<Box<dyn std::any::Any + Send>>>> = Arc::new(Mutex::new(None));
+    let apply_input: Option<Arc<dyn Fn(InputSettings) + Send + Sync>> = match (&opts.input, &input_session) {
+        (Some(h), Some(sess)) => {
+            let (start, sess, capture, plays) = (h.start.clone(), sess.clone(), input_capture.clone(), welcome.plays_input());
+            Some(Arc::new(move |settings: InputSettings| {
+                sess.update(settings);
+                let mut cap = capture.lock().unwrap_or_else(|e| e.into_inner());
+                if settings.mode == afterscreen_input::InputSharingMode::Off {
+                    drop(cap.take());
+                    sess.set_capture_running(false);
+                } else if !plays {
+                    println!("input sharing: the receiver does not play input");
+                } else if cap.is_none() {
+                    match start(sess.clone()) {
+                        Ok(c) => { *cap = Some(c); sess.set_capture_running(true); }
+                        Err(e) => println!("input sharing: capture not started ({e})"),
+                    }
+                }
+            }))
+        }
+        _ => None,
+    };
+    let file_settings = |f: &std::path::Path| std::fs::read_to_string(f).ok().and_then(|t| InputSettings::from_line(&t).ok());
+    if let (Some(apply), Some(h)) = (&apply_input, &opts.input) {
+        apply(h.file.as_deref().and_then(file_settings).unwrap_or(h.settings));
+    }
+    let input_thread = match (&apply_input, opts.input.as_ref().and_then(|h| h.file.clone())) {
+        (Some(apply), Some(file)) => {
+            let (apply, stop) = (apply.clone(), cursor_stop.clone());
+            let mut last = std::fs::read_to_string(&file).ok().and_then(|t| InputSettings::from_line(&t).ok());
+            Some(thread::Builder::new().name("as-input-settings".into()).spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    if let Some(now) = std::fs::read_to_string(&file).ok().and_then(|t| InputSettings::from_line(&t).ok()) {
+                        if last != Some(now) { last = Some(now); apply(now); }
+                    }
+                    for _ in 0..5 { if stop.load(Ordering::Relaxed) { return; } thread::sleep(Duration::from_millis(100)); }
+                }
+            }).expect("spawn input settings"))
+        }
+        _ => None,
+    };
     let cursor_thread = {
+        let input_session = input_session.clone();
+        let (input_route, input_secret) = (input_route.clone(), input_secret.clone());
         let (cursor_box, stop, main) = (cap.cursor.clone(), cursor_stop.clone(), conn.sender());
         let audio_route = audio_route.clone();
         let peer = conn.peer_addr().ok();
@@ -216,16 +403,35 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
                     match Connection::from_addr(peer, Duration::from_secs(3)) {
                         Ok((c, mut r)) => {
                             if verbose { println!("cursor channel token {token} = {:02x?} to {peer}", afterscreen_protocol::wire::channel_token(token)); }
-                            c.send(&Frame::new(MessageType::CursorChannel, afterscreen_protocol::wire::channel_token(token)));
+                            // Proven whenever the front end can switch sharing on later: a plain channel's input is dropped
+                            let proven = input_session.as_ref().zip(input_secret.as_deref());
+                            let hello = match proven {
+                                Some((_, secret)) => ChannelHello::proven(secret, token, rand::random()),
+                                None => ChannelHello::plain(token),
+                            };
+                            c.send(&Frame::new(MessageType::CursorChannel, hello.encode()));
+                            if let (Some(sess), Some(secret), Some((nonce, _))) = (input_session.as_ref(), input_secret.as_deref(), hello.proof.as_ref()) {
+                                *input_route.lock().unwrap() = Some(c.sender());
+                                sess.set_channel(Some((secret, nonce)));
+                            }
+                            let reader_session = input_session.clone();
+                            let reader_route = input_route.clone();
                             thread::spawn(move || {
+                                let ended = || {
+                                    *reader_route.lock().unwrap() = None;
+                                    if let Some(s) = &reader_session { s.set_channel(None); }
+                                };
                                 loop {
                                     match r.next() {
+                                        Ok(Some(f)) if f.kind == MessageType::InputControl => {
+                                            if let Some(s) = &reader_session { s.receive(&f.payload); }
+                                        }
                                         Ok(Some(f)) if f.kind == MessageType::Bye => {
                                             println!("cursor channel: receiver sent Bye: {}", decode_json::<Bye>(&f.payload).unwrap_or_default().reason);
                                         }
                                         Ok(Some(_)) => {}
-                                        Ok(None) => { println!("cursor channel: closed by receiver"); break; }
-                                        Err(e) => { println!("cursor channel: read error {e}"); break; }
+                                        Ok(None) => { println!("cursor channel: closed by receiver"); ended(); break; }
+                                        Err(e) => { println!("cursor channel: read error {e}"); ended(); break; }
                                     }
                                 }
                             });
@@ -239,7 +445,12 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
             *audio_route.lock().unwrap() = Some(match &chan { Some(c) => c.sender(), None => main.clone() });
             let send = |f: Frame| match &chan { Some(c) => c.send(&f), None => main.send(&f) };
             let mut n = 0u64;
+            let mut last_tick = Instant::now();
             while !stop.load(Ordering::Relaxed) {
+                if last_tick.elapsed() >= Duration::from_secs(1) {
+                    last_tick = Instant::now();
+                    if let Some(s) = &input_session { s.tick(); }
+                }
                 let Some(u) = cursor_box.wait(Duration::from_millis(100)) else { continue };
                 if let Some(b) = &u.bitmap {
                     if let Some(png) = encode_png(b) {
@@ -566,7 +777,11 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
     };
 
     if let Some(w) = rec.as_mut() { use std::io::Write; let _ = w.flush(); }
+    // Input comes back to this PC first, with the channel still up to tell the receiver
     cursor_stop.store(true, Ordering::Relaxed);
+    if let Some(t) = input_thread { let _ = t.join(); }
+    drop(input_capture.lock().unwrap_or_else(|e| e.into_inner()).take());
+    if let Some(s) = &input_session { s.stop(); }
     let _ = cursor_thread.join();
     if let Some(t) = brightness_thread { let _ = t.join(); }
     if let Some(t) = sound_thread { let _ = t.join(); }

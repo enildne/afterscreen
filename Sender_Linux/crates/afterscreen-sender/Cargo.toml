@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 afterscreen-protocol = { path = "../afterscreen-protocol" }
 afterscreen-transport = { path = "../afterscreen-transport" }
+afterscreen-input = { path = "../afterscreen-input" }
 serde.workspace = true
 serde_json.workspace = true
 base64.workspace = true
