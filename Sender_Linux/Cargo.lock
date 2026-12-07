@@ -24,7 +24,9 @@ version = "0.1.0"
 dependencies = [
  "afterscreen-capture",
  "afterscreen-discovery",
+ "afterscreen-evdev",
  "afterscreen-gpu",
+ "afterscreen-input",
  "afterscreen-protocol",
  "afterscreen-sender",
  "afterscreen-tiles",
@@ -47,6 +49,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "afterscreen-evdev"
+version = "0.1.0"
+dependencies = [
+ "afterscreen-input",
+ "afterscreen-protocol",
+ "libc",
+]
+
+[[package]]
 name = "afterscreen-gpu"
 version = "0.1.0"
 dependencies = [
@@ -56,6 +67,13 @@ dependencies = [
  "libc",
  "naga",
  "thiserror",
+]
+
+[[package]]
+name = "afterscreen-input"
+version = "0.1.0"
+dependencies = [
+ "afterscreen-protocol",
 ]
 
 [[package]]
@@ -79,6 +97,7 @@ version = "0.1.0"
 dependencies = [
  "afterscreen-capture",
  "afterscreen-gpu",
+ "afterscreen-input",
  "afterscreen-protocol",
  "afterscreen-tiles",
  "afterscreen-transport",
@@ -140,6 +159,7 @@ name = "afterscreen-web"
 version = "0.1.0"
 dependencies = [
  "afterscreen-discovery",
+ "afterscreen-input",
  "afterscreen-supervisor",
  "rand",
  "serde",

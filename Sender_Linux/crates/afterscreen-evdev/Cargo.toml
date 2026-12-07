@@ -1,0 +1,11 @@
+[package]
+name = "afterscreen-evdev"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Keyboard and mouse capture for input sharing on Linux: grabs the devices and passes on what the receiver does not take"
+
+[dependencies]
+afterscreen-protocol = { path = "../afterscreen-protocol" }
+afterscreen-input = { path = "../afterscreen-input" }
+libc = "0.2"
