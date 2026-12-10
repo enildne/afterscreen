@@ -913,6 +913,8 @@ final class StreamWindow {
     }
 
     private func handleKey(_ event: NSEvent) -> NSEvent? {
+        // The monitor sees every key in the app: another stream's window or the settings window has its own
+        if let window = window, event.window !== window { return event }
         if event.keyCode == 53 { // Esc
             let now = Date()
             if now.timeIntervalSince(lastEscape) < 1 { onExitRequest?() }
