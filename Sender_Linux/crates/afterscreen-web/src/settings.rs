@@ -27,13 +27,15 @@ pub struct Settings {
     pub input_reverse_scroll: bool,
     /// The hotkey, such as `alt+z` (at least one of ctrl, alt, shift, super).
     pub input_hotkey: String,
+    /// Play keyboard and mouse the receiver forwards (`Hello.remoteInput`). Takes effect on the next connection.
+    pub remote_input: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self { display: "extend".into(), size: "2880x1620".into(), connector: "eDP-1".into(), fps: 60,
                path: "auto".into(), gpu: true, brightness: false, sound: false, language: "korean".into(),
-               input: "off".into(), input_reverse_scroll: false, input_hotkey: "alt+z".into() }
+               input: "off".into(), input_reverse_scroll: false, input_hotkey: "alt+z".into(), remote_input: false }
     }
 }
 
@@ -70,6 +72,7 @@ impl Settings {
         let mut a: Vec<String> = ["--connector", &connector, "--fps", &self.fps.to_string(), "--path", &self.path,
             "--gpu", if self.gpu { "on" } else { "off" }, "--language", &self.language].iter().map(|s| s.to_string()).collect();
         if self.brightness { a.extend(["--brightness".to_string(), "on".to_string()]); }
+        if self.remote_input { a.extend(["--remote-input".to_string(), "on".to_string()]); }
         a
     }
 
@@ -120,8 +123,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&p, br#"{"fps":30,"language":"english"}"#).unwrap();
         let s = Settings::load(&p);
-        assert_eq!((s.fps, s.input.as_str(), s.input_reverse_scroll), (30, "off", false));
+        assert_eq!((s.fps, s.input.as_str(), s.input_reverse_scroll, s.remote_input), (30, "off", false, false));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn remote_input_goes_on_the_command_line() {
+        let s = Settings { remote_input: true, ..Default::default() };
+        assert!(s.to_args().windows(2).any(|w| w == ["--remote-input", "on"]));
+        assert!(!Settings::default().to_args().iter().any(|a| a == "--remote-input"));
     }
 
     #[test]

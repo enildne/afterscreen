@@ -144,6 +144,37 @@ pub fn button_for(code: u16) -> Option<u8> {
     }
 }
 
+/// The first evdev key code that maps to this HID usage (for injecting Receiver→Sender keys). `None` when unknown.
+pub fn code_for_usage(usage: u16) -> Option<u16> {
+    if usage == 0 {
+        return None;
+    }
+    // Prefer the lower code when two share a usage (grave vs Zenkaku, keypad commas)
+    for code in 0u16..=255 {
+        if usage_for(code) == usage {
+            return Some(code);
+        }
+    }
+    for code in 183u16..=194 {
+        if usage_for(code) == usage {
+            return Some(code);
+        }
+    }
+    None
+}
+
+/// The primary evdev button code for a wire button number (left / right / middle / side / extra).
+pub fn code_for_button(which: u8) -> Option<u16> {
+    match which {
+        0 => Some(0x110),
+        1 => Some(0x111),
+        2 => Some(0x112),
+        3 => Some(0x113),
+        4 => Some(0x114),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,5 +299,20 @@ mod tests {
         assert_eq!(button_for(0x115), Some(4));
         assert_eq!(button_for(0x117), None);
         assert_eq!(button_for(30), None);
+        assert_eq!(code_for_button(0), Some(0x110));
+        assert_eq!(code_for_button(4), Some(0x114));
+        assert_eq!(code_for_button(5), None);
+    }
+
+    #[test]
+    fn usage_to_code_round_trips_the_common_keys() {
+        assert_eq!(code_for_usage(0x1D), Some(44)); // Z
+        assert_eq!(code_for_usage(0x04), Some(30)); // A
+        assert_eq!(code_for_usage(0x28), Some(28)); // Enter
+        assert_eq!(code_for_usage(0x52), Some(103)); // Up
+        assert_eq!(code_for_usage(0), None);
+        assert_eq!(code_for_usage(0xFFFF), None);
+        // Shared usages pick the lower code
+        assert_eq!(code_for_usage(0x35), Some(41));
     }
 }

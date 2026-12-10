@@ -23,4 +23,4 @@ pub use geometry::{Point, Rect};
 pub use hotkey::InputHotkey;
 pub use mode::InputSharingMode;
 pub use router::{InputRouter, Output, Place, Verdict};
-pub use session::{InputPlatform, InputSession, InputSettings, InputSink, InputStatus};
+pub use session::{InputPlatform, InputSession, InputSettings, InputSink, InputStatus, RemoteInputPlayer};
