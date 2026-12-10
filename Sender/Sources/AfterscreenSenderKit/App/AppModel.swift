@@ -119,6 +119,7 @@ public final class AppModel: ObservableObject {
             // The values it sends: a @Published property still holds the old one when its publisher fires
             .sink { [weak self] notice, raise in self?.session?.setInputFlags(SenderSettings.inputFlags(notice: notice, raise: raise)) }
             .store(in: &cancellables)
+        settings.$remoteInput.dropFirst().sink { [weak self] on in self?.session?.setAcceptsRemoteInput(on) }.store(in: &cancellables)
         settings.$sound.dropFirst().sink { [weak self] on in self?.session?.setSound(on) }.store(in: &cancellables)
         settings.$brightnessFollows.combineLatest(settings.$receiverBrightness).dropFirst()
             .sink { [weak self] follows, level in self?.session?.setReceiverBrightness(follows ? nil : level) }
@@ -413,7 +414,7 @@ public final class AppModel: ObservableObject {
                                     brightnessOffsets: settings.brightnessOffsets, highRefresh: settings.highRefresh,
                                     inputMode: settings.inputSharing, inputHotkey: settings.inputHotkey, inputSide: settings.inputSide,
                                     inputFullScreenEdge: settings.inputFullScreenEdge, inputFullScreenSide: settings.inputFullScreenSide,
-                                    inputFlags: settings.inputFlags,
+                                    inputFlags: settings.inputFlags, acceptsRemoteInput: settings.remoteInput,
                                     senderID: settings.deviceID, pairings: pairings)
         session.onUpdate = { [weak self] s in
             guard let self = self else { return }

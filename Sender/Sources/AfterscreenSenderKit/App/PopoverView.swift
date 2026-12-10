@@ -724,6 +724,9 @@ private struct InputSharingCard: View {
                     .disabled(settings.inputSharing == .off)
                     .help(L10n.t("Whenever input leaves \(receiver), its stream window comes to the front, over other windows",
                                  "입력이 \(receiver)에서 나갈 때마다 스트림 창을 다른 창들 위로 올립니다"))
+                SwitchRow(title: L10n.t("Accept keyboard and mouse from \(receiver)", "\(receiver)의 키보드·마우스 받기"), isOn: $settings.remoteInput)
+                    .help(L10n.t("When \(receiver) routes its keyboard and mouse to \(mac), they play here. Takes effect from the next connection when turned on",
+                                 "\(receiver)가 키보드·마우스를 \(mac)로 넘기면 여기서 재생합니다. 켜면 다음 연결부터 적용됩니다"))
                 if settings.inputSharing != .off {
                     Row(label: L10n.t("Hotkey", "단축키"), value: "",
                         help: L10n.t("Needs Control, Option or Command. Sends input to \(receiver) and brings it back, in either mode. Esc cancels",

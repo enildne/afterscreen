@@ -41,16 +41,25 @@ final class InputSession {
     var onStatus: ((InputStatus) -> Void)?
 
     let router = InputRouter()
-    private let capture: InputCapturing = InputCapture()
+    private let capture: InputCapturing = InputCapture(ignoring: [RemoteInputPlayer.marker])
     /// This Mac's pointer while the receiver has input
     private var pinned: CGPoint?
     private var timer: Timer?
     private let receiverPlays: Bool
     private let virtualDisplays: () -> [CGDirectDisplayID]
+    /// Plays what the receiver sends, when this Mac said it accepts it (`Hello.remoteInput`)
+    private let player: RemoteInputPlayer
+    var acceptsRemote: Bool {
+        didSet { if !acceptsRemote { player.lift() } }
+    }
     private(set) var status = InputStatus.off
 
     /// `receiverPlays`: the welcome's `inputInjection`
-    init(mode: InputSharingMode, hotkey: InputHotkey, side: InputSide, flags: UInt8 = 0, receiverPlays: Bool, virtualDisplays: @escaping () -> [CGDirectDisplayID]) {
+    init(mode: InputSharingMode, hotkey: InputHotkey, side: InputSide, flags: UInt8 = 0, receiverPlays: Bool,
+         acceptsRemote: Bool = false, player: RemoteInputPlayer = RemoteInputPlayer(),
+         virtualDisplays: @escaping () -> [CGDirectDisplayID]) {
+        self.acceptsRemote = acceptsRemote
+        self.player = player
         self.receiverPlays = receiverPlays
         self.virtualDisplays = virtualDisplays
         router.flags = flags | InputOptionFlags.pointer
@@ -92,6 +101,7 @@ final class InputSession {
             // Common modes: a menu being tracked must not stop the keepalive
             let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
                 self?.router.tick()
+                self?.player.tick()
                 self?.recheck()
             }
             RunLoop.main.add(t, forMode: .common)
@@ -108,6 +118,7 @@ final class InputSession {
     }
 
     func stop() {
+        player.lift()
         router.returnToLocal(notify: link != nil)
         router.available = false
         CGAssociateMouseAndMouseCursorPosition(1)
@@ -138,8 +149,21 @@ final class InputSession {
     }
 
     func receive(_ m: Message) {
-        guard m.type == .inputControl, let payload = opener?.open(m.type, m.payload),
-              let control = try? InputWire.decodeControl(payload) else { return }
+        guard m.type == .inputControl || m.type == .inputEvent, let payload = opener?.open(m.type, m.payload) else { return }
+        if m.type == .inputEvent {
+            // Keyboard and mouse from the receiver: only when this Mac accepts them and the system lets this app post them
+            // Not while this Mac's own keyboard and mouse are on the receiver: one direction at a time
+            guard acceptsRemote, InputPermissions.accessibility, router.place == .local,
+                  let event = try? InputWire.decodeEvent(payload) else { return }
+            player.play(event)
+            return
+        }
+        guard let control = try? InputWire.decodeControl(payload) else { return }
+        // The receiver moved the keyboard and mouse on, or ended it: what it held here is let go
+        switch control {
+        case .leave, .release, .enter: player.lift()
+        default: break
+        }
         router.receive(control)
     }
 

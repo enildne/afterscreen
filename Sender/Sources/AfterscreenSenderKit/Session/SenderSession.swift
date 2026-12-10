@@ -138,6 +138,8 @@ public final class SenderSession {
     private var inputMode: InputSharingMode
     private var inputFullScreenEdge: Bool
     private var inputFlags: UInt8
+    /// Accepts keyboard and mouse from the receiver: said in the hello, so it applies from the next connection
+    private var acceptsRemoteInput: Bool
     private var inputFullScreenSide: InputSide
     private var inputHotkey: InputHotkey
     private var inputSide: InputSide
@@ -221,6 +223,7 @@ public final class SenderSession {
                 brightnessOffsets: [String: Double] = [:], highRefresh: Bool = false,
                 inputMode: InputSharingMode = .off, inputHotkey: InputHotkey = .standard, inputSide: InputSide = .right,
                 inputFullScreenEdge: Bool = false, inputFullScreenSide: InputSide = .right, inputFlags: UInt8 = 0,
+                acceptsRemoteInput: Bool = false,
                 senderID: String = "", pairings: PairingStoring = MemoryPairingStore()) {
         self.target = target
         self.senderID = senderID
@@ -242,6 +245,7 @@ public final class SenderSession {
         self.inputFullScreenEdge = inputFullScreenEdge
         self.inputFullScreenSide = inputFullScreenSide
         self.inputFlags = inputFlags
+        self.acceptsRemoteInput = acceptsRemoteInput
     }
 
     /// Main queue: input sharing as set now
@@ -250,6 +254,13 @@ public final class SenderSession {
         inputHotkey = hotkey
         inputSide = side
         applyInput()
+    }
+
+    /// Main queue: whether the receiver may play its keyboard and mouse here
+    /// Off at once; on from the next connection, whose hello says so
+    public func setAcceptsRemoteInput(_ on: Bool) {
+        acceptsRemoteInput = on
+        if !on { input?.acceptsRemote = false }
     }
 
     /// Main queue: what the receiver does as input moves, `InputOptionFlags`
@@ -537,7 +548,7 @@ public final class SenderSession {
         connection?.send(.hello, json: Hello(protocolVersion: AfterscreenProtocol.version, name: host, model: HardwareModel.identifier,
                                              osVersion: "\(os.majorVersion).\(os.minorVersion)", senderID: senderID, nonce: helloNonce,
                                              paired: paired, repair: SenderSession.disowned.contains(target.deviceID) ? true : nil,
-                                             readsOptions: true))
+                                             readsOptions: true, remoteInput: acceptsRemoteInput ? true : nil))
     }
 
     /// `relink`: new session follows at once; receiver keeps its picture
@@ -714,7 +725,7 @@ public final class SenderSession {
                     self.handoffFailed(reason)
                 }
                 c.start(queue: .main)
-                c.send(.handover, json: HandoverNonce(nonce: h.nonce))
+                c.send(.handover, json: HandoverNonce(nonce: h.nonce, senderID: self.senderID.isEmpty ? nil : self.senderID))
             }
         }
     }
@@ -1295,6 +1306,7 @@ public final class SenderSession {
         input?.stop()
         let resolved = resolvedInput()
         let input = InputSession(mode: resolved.mode, hotkey: inputHotkey, side: resolved.side, flags: inputFlags, receiverPlays: welcome.inputInjection == true,
+                                 acceptsRemote: acceptsRemoteInput,
                                  virtualDisplays: { [weak self] in self?.display.map { [$0.displayID] } ?? [] })
         input.onStatus = { [weak self] status in self?.update { $0.inputStatus = status } }
         input.key = cursorConnection == nil ? nil : cursorKey
