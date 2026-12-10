@@ -133,6 +133,11 @@ pub enum InputControl {
     Mode { mode: u8, side: InputSide, flags: u8 },
     /// Where a pointer is on the stream's picture, 0..1 across and down, in both directions (see the README).
     Position { x: f32, y: f32 },
+    /// Sender to receiver: while the receiver routes this sender's input onto another sender (`Hub`), the hotkey
+    /// lifts what was sent and asks the receiver to bring input back to itself (cycle), instead of `Release`.
+    Cycle,
+    /// Receiver to sender: `away` non-zero means input plays on another sender; the next hotkey sends `Cycle`.
+    Hub { away: u8 },
 }
 
 /// No position: NaN on the wire, as the Mac writes it (0x7FC00000).
@@ -236,6 +241,11 @@ pub fn encode_control(c: &InputControl) -> Vec<u8> {
             w.f32(x);
             w.f32(y);
         }
+        InputControl::Cycle => w.u8(7),
+        InputControl::Hub { away } => {
+            w.u8(8);
+            w.u8(away);
+        }
     }
     w.into_vec()
 }
@@ -274,6 +284,8 @@ pub fn decode_control(data: &[u8]) -> Result<InputControl, FramingError> {
             }
             InputControl::Position { x: x.clamp(0.0, 1.0), y: y.clamp(0.0, 1.0) }
         }
+        7 => InputControl::Cycle,
+        8 => InputControl::Hub { away: r.u8()? },
         _ => return Err(bad()),
     })
 }
@@ -321,6 +333,10 @@ mod tests {
             "05010104"
         );
         assert_eq!(hex(&encode_control(&InputControl::Position { x: 0.25, y: 1.0 })), "06".to_string() + "0000803e" + "0000803f");
+        assert_eq!(hex(&encode_control(&InputControl::Cycle)), "07");
+        assert_eq!(hex(&encode_control(&InputControl::Hub { away: 1 })), "0801");
+        assert_eq!(decode_control(&[8, 0]).unwrap(), InputControl::Hub { away: 0 });
+        assert_eq!(decode_control(&[8, 7]).unwrap(), InputControl::Hub { away: 7 });
     }
 
     #[test]
@@ -347,6 +363,9 @@ mod tests {
             InputControl::Keepalive,
             InputControl::Mode { mode: 3, side: InputSide::Top, flags: 7 },
             InputControl::Position { x: 0.5, y: 0.5 },
+            InputControl::Cycle,
+            InputControl::Hub { away: 0 },
+            InputControl::Hub { away: 1 },
         ];
         for c in all {
             assert_eq!(decode_control(&encode_control(&c)).unwrap(), c);

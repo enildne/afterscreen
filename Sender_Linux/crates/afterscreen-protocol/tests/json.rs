@@ -11,7 +11,12 @@ fn hello_encodes_swift_style() {
     assert_eq!(j["nonce"], "AAAAAAAAAAAAAAAAAAAAAA==");
     assert_eq!(j["readsOptions"], true);
     assert!(j.get("paired").is_none() && j.get("repair").is_none());
+    assert!(j.get("remoteInput").is_none());
     assert_eq!(decode_json::<Hello>(&encode_json(&h)).unwrap(), h);
+    let on = Hello { remote_input: Some(true), ..h };
+    let on_json = String::from_utf8(encode_json(&on)).unwrap();
+    assert!(on_json.contains(r#""remoteInput":true"#));
+    assert_eq!(decode_json::<Hello>(&encode_json(&on)).unwrap().remote_input, Some(true));
 }
 
 #[test]
