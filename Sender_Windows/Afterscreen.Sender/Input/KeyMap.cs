@@ -77,6 +77,55 @@ public static class KeyMap
         [0x5D] = 0x65, // Application (context menu)
     };
 
+    private static readonly Dictionary<ushort, (byte Scan, bool Extended)> UsageToScan = BuildUsageToScan();
+
+    /// <summary>
+    /// HID usage back to a Windows scan code and extended (E0) flag for <c>SendInput</c>. False when this PC has no key for it.
+    /// Prefer the extended table when a usage appears in both (navigation over keypad).
+    /// </summary>
+    public static bool TryScanForUsage(ushort usage, out byte scan, out bool extended)
+    {
+        if (UsageToScan.TryGetValue(usage, out var mapped))
+        {
+            scan = mapped.Scan;
+            extended = mapped.Extended;
+            return true;
+        }
+        scan = 0;
+        extended = false;
+        return false;
+    }
+
+    /// <summary>Virtual key for a usage that the scan code alone cannot tell apart, else 0.</summary>
+    public static ushort VirtualKeyForUsage(ushort usage) => usage switch
+    {
+        0x48 => (ushort)VkPause,
+        0x53 => (ushort)VkNumLock,
+        0x46 => (ushort)VkSnapshot,
+        0x90 => (ushort)VkHangul,
+        0x91 => (ushort)VkHanja,
+        0x65 => (ushort)VkApps,
+        _ => 0,
+    };
+
+    private static Dictionary<ushort, (byte Scan, bool Extended)> BuildUsageToScan()
+    {
+        var map = new Dictionary<ushort, (byte, bool)>();
+        foreach (var (scan, usage) in Plain)
+            map[usage] = (scan, false);
+        // Extended wins on collisions (Home/arrows vs keypad digits)
+        foreach (var (scan, usage) in Extended)
+            map[usage] = (scan, true);
+        // VK-only specials that may not be in the tables under a stable scan
+        map[0x48] = (0x45, false); // Pause
+        map[0x53] = (0x45, true);  // NumLock
+        map[0x46] = (0x37, true);  // PrintScreen
+        map[0x90] = (0x72, false); // Hangul
+        map[0x91] = (0x71, false); // Hanja
+        map[0x65] = (0x5D, true);  // Application
+        return map;
+    }
+
     private static Dictionary<byte, ushort> BuildPlain()
     {
         var t = new Dictionary<byte, ushort>

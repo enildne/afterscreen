@@ -29,6 +29,7 @@ public sealed class InputSession : IDisposable
     private readonly object _gate = new();
     private readonly InputRouter _router = new();
     private readonly IInputCapturing _capture;
+    private readonly IRemoteInputPlaying _remote;
     private readonly bool _receiverPlays;
     private readonly Func<RectangleF?> _streamMonitor;
     private InputAuth.Sealer? _sealer;
@@ -38,7 +39,14 @@ public sealed class InputSession : IDisposable
     private Timer? _timer;
     private Point _savedPointer;
     private bool _warpedSinceEnter;
+    private bool _remoteActive;
     private InputStatus _status = InputStatus.Off;
+
+    /// <summary>
+    /// Hello advertised <c>remoteInput</c>: play Receiver→Sender <see cref="InputEvent"/>s on this PC.
+    /// Default off; set before the cursor channel carries remote input.
+    /// </summary>
+    public bool AcceptRemoteInput { get; set; }
 
     /// <summary>The Hangul key and Caps Lock sent to the receiver as Shift+Space (its way to switch a Korean input source).</summary>
     public void SetInputSourceKeys(bool hangul, bool capsLock)
@@ -54,6 +62,7 @@ public sealed class InputSession : IDisposable
         if (_capture is not WindowsInputCapture windows) return;
         windows.ReverseVertical = reverseVertical;
         windows.ReverseHorizontal = reverseHorizontal;
+        if (Verbose) Console.WriteLine($"[input] wheel: reverse vertical={reverseVertical} horizontal={reverseHorizontal}");
     }
 
     /// <summary>While true every event passes untouched (the hotkey is being recorded, so it must not switch input).</summary>
@@ -68,11 +77,12 @@ public sealed class InputSession : IDisposable
     /// <param name="streamMonitor">The desktop rectangle of the monitor the receiver shows (the virtual display), null when it
     /// shows the main display or nothing is known.</param>
     public InputSession(InputSharingMode mode, InputHotkey hotkey, InputSide side, byte flags, bool receiverPlays,
-        Func<RectangleF?> streamMonitor, IInputCapturing? capture = null)
+        Func<RectangleF?> streamMonitor, IInputCapturing? capture = null, IRemoteInputPlaying? remote = null)
     {
         _receiverPlays = receiverPlays;
         _streamMonitor = streamMonitor;
         _capture = capture ?? new WindowsInputCapture();
+        _remote = remote ?? new RemoteInputPlayer();
         _router.Flags = (byte)(flags | InputOptionFlags.Pointer);
         _router.Hotkey = hotkey;
         _router.Side = side;
@@ -133,13 +143,14 @@ public sealed class InputSession : IDisposable
         set
         {
             lock (_gate)
-            {
-                if (ReferenceEquals(_link, value)) return;
-                _link = value;
-                _router.Available = _link is not null && _key is not null && _receiverPlays && _capture.IsRunning;
-            }
-            Refresh();
+        {
+            if (ReferenceEquals(_link, value)) return;
+            _link = value;
+            if (_link is null) EndRemotePlayback();
+            _router.Available = _link is not null && _key is not null && _receiverPlays && _capture.IsRunning && !_remoteActive;
         }
+        Refresh();
+    }
     }
 
     public void Start()
@@ -153,10 +164,10 @@ public sealed class InputSession : IDisposable
         Refresh();
     }
 
-    /// <summary>Starts the hooks once the mode and receiver allow.</summary>
+    /// <summary>Starts the hooks once the mode and receiver allow (not while remote playback is active).</summary>
     private void Attach()
     {
-        if (_router.Mode == InputSharingMode.Off || !_receiverPlays || _capture.IsRunning || !_capture.Start()) return;
+        if (_remoteActive || _router.Mode == InputSharingMode.Off || !_receiverPlays || _capture.IsRunning || !_capture.Start()) return;
         _router.Available = _link is not null && _key is not null;
     }
 
@@ -182,6 +193,7 @@ public sealed class InputSession : IDisposable
         _timer = null;
         lock (_gate)
         {
+            EndRemotePlayback();
             _router.ReturnToLocal(notify: _link is not null);
             _router.Available = false;
         }
@@ -219,10 +231,13 @@ public sealed class InputSession : IDisposable
             : "FAILED: input came back before the end (no keepalive answer, or the receiver sent it back)";
     }
 
-    /// <summary>A message from the receiver on the cursor channel.</summary>
+    /// <summary>A message from the receiver on the cursor channel (control, and events when <see cref="AcceptRemoteInput"/>).</summary>
     public void Receive(Message m)
     {
-        if (m.Type != MessageType.InputControl) return;
+        if (m.Type is not (MessageType.InputControl or MessageType.InputEvent)) return;
+        var stopCapture = false;
+        var resumeCapture = false;
+        InputEvent? play = null;
         lock (_gate)
         {
             if (_opener?.Open(m.Type, m.Payload) is not { } payload)
@@ -230,16 +245,67 @@ public sealed class InputSession : IDisposable
                 if (Verbose) Console.WriteLine($"[input] dropped a message from the receiver ({m.Payload.Length} bytes: {(_opener is null ? "no key" : "bad tag or counter")})");
                 return;
             }
-            InputControl control;
-            try { control = InputWire.DecodeControl(payload); }
-            catch (FramingException ex)
+            if (m.Type == MessageType.InputEvent)
             {
-                if (Verbose) Console.WriteLine("[input] unreadable control from the receiver: " + ex.Message);
-                return;
+                if (!AcceptRemoteInput) return;
+                try { play = InputWire.DecodeEvent(payload); }
+                catch (FramingException ex)
+                {
+                    if (Verbose) Console.WriteLine("[input] unreadable event from the receiver: " + ex.Message);
+                    return;
+                }
+                if (Verbose) Console.WriteLine("[input] <- " + play);
+                stopCapture = BeginRemotePlayback();
             }
-            if (Verbose) Console.WriteLine("[input] <- " + control);
-            _router.Receive(control);
+            else
+            {
+                InputControl control;
+                try { control = InputWire.DecodeControl(payload); }
+                catch (FramingException ex)
+                {
+                    if (Verbose) Console.WriteLine("[input] unreadable control from the receiver: " + ex.Message);
+                    return;
+                }
+                if (Verbose) Console.WriteLine("[input] <- " + control);
+                if (AcceptRemoteInput && control is InputControl.Enter)
+                    stopCapture = BeginRemotePlayback();
+                if (AcceptRemoteInput && control is InputControl.Leave or InputControl.Release)
+                    resumeCapture = EndRemotePlayback();
+                _router.Receive(control);
+            }
         }
+        // Outside the lock: the hook thread may be waiting on it (same rule as Update when mode goes Off).
+        if (stopCapture) _capture.Stop();
+        if (play is not null)
+        {
+            try { _remote.Play(play); }
+            catch (Exception ex) { Console.WriteLine("[input] remote play failed: " + ex.Message); }
+        }
+        if (resumeCapture)
+        {
+            lock (_gate) Attach();
+            Refresh();
+        }
+    }
+
+    /// <summary>Under the lock. Returns true when the capture must be stopped outside the lock.</summary>
+    private bool BeginRemotePlayback()
+    {
+        if (_remoteActive) return false;
+        _remoteActive = true;
+        _router.Available = false;
+        Console.WriteLine("[input] remote playback on");
+        return _capture.IsRunning;
+    }
+
+    /// <summary>Under the lock. Returns true when the capture may be attached again outside.</summary>
+    private bool EndRemotePlayback()
+    {
+        if (!_remoteActive) return false;
+        try { _remote.LiftAll(); } catch { /* ignore */ }
+        _remoteActive = false;
+        Console.WriteLine("[input] remote playback off");
+        return true;
     }
 
     // Under the lock (the router calls it from inside Handle, Tick and Receive)
@@ -264,8 +330,8 @@ public sealed class InputSession : IDisposable
     {
         if (place == InputRouter.Place.Remote)
         {
-            // The pointer is held in the middle of the screen it is on: a pointer at the edge would run out of room, and
-            // every move is then the distance from that point
+            // The pointer is held where it is, moved in only as far as it needs room: every move is the distance from that
+            // point, and a pointer at the very edge would run out of room. It does not jump to the middle of the screen
             _savedPointer = WindowsInputCapture.CursorPosition();
             _warpedSinceEnter = false;
             var anchor = AnchorFor(_savedPointer);
@@ -281,11 +347,21 @@ public sealed class InputSession : IDisposable
         Refresh();
     }
 
+    // Room a held pointer keeps to every edge of its screen, in pixels
+    private const int AnchorMargin = 120;
+
     private static Point AnchorFor(Point p)
     {
         foreach (var screen in Monitors.All())
-            if (screen.Bounds.Contains(p))
-                return new Point((int)(screen.Bounds.Left + screen.Bounds.Width / 2), (int)(screen.Bounds.Top + screen.Bounds.Height / 2));
+        {
+            if (!screen.Bounds.Contains(p)) continue;
+            // A small screen keeps its middle; a pointer near an edge moves in to the margin
+            var marginX = (int)Math.Min(AnchorMargin, screen.Bounds.Width / 2);
+            var marginY = (int)Math.Min(AnchorMargin, screen.Bounds.Height / 2);
+            var x = Math.Min(Math.Max(p.X, (int)screen.Bounds.Left + marginX), (int)screen.Bounds.Right - 1 - marginX);
+            var y = Math.Min(Math.Max(p.Y, (int)screen.Bounds.Top + marginY), (int)screen.Bounds.Bottom - 1 - marginY);
+            return new Point(x, y);
+        }
         return p;
     }
 

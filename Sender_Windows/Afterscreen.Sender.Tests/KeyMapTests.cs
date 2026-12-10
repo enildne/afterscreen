@@ -99,6 +99,21 @@ public class KeyMapTests
     }
 
     [Fact]
+    public void UsageMapsBackToScanAndExtended()
+    {
+        Assert.True(KeyMap.TryScanForUsage(0x04, out var a, out var aExt)); // A
+        Assert.Equal(0x1E, a);
+        Assert.False(aExt);
+        Assert.True(KeyMap.TryScanForUsage(0x52, out var up, out var upExt)); // Up (extended wins)
+        Assert.Equal(0x48, up);
+        Assert.True(upExt);
+        Assert.True(KeyMap.TryScanForUsage(0x4A, out var home, out var homeExt));
+        Assert.Equal(0x47, home);
+        Assert.True(homeExt);
+        Assert.False(KeyMap.TryScanForUsage(0xFFFF, out _, out _));
+    }
+
+    [Fact]
     public void UsagesAreOnTheKeyboardPageShortOfTheModifiersAndUnique()
     {
         foreach (var table in new[] { KeyMap.Plain, KeyMap.Extended })
