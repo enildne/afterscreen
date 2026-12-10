@@ -18,12 +18,18 @@ public interface IRemoteInputPlaying
 /// </summary>
 public sealed class RemoteInputPlayer : IRemoteInputPlaying
 {
+    // Play (the cursor channel thread) and LiftAll (UI, link end, Stop) may meet: one lock for all the state below
+    private readonly object _lock = new();
     private readonly HashSet<ushort> _keysDown = new();
     private readonly HashSet<byte> _buttonsDown = new();
     private byte _modsHeld;
-    private bool _capsOn;
 
     public void Play(InputEvent e)
+    {
+        lock (_lock) PlayLocked(e);
+    }
+
+    private void PlayLocked(InputEvent e)
     {
         switch (e)
         {
@@ -48,21 +54,35 @@ public sealed class RemoteInputPlayer : IRemoteInputPlaying
 
     public void LiftAll()
     {
-        foreach (var usage in _keysDown.ToArray())
-            Key(usage, down: false);
-        _keysDown.Clear();
-        foreach (var which in _buttonsDown.ToArray())
-            Button(which, down: false);
-        _buttonsDown.Clear();
-        SyncModifiers(0);
+        lock (_lock)
+        {
+            // Each lift on its own: one that fails must not leave the others down
+            foreach (var usage in _keysDown.ToArray())
+                try { Key(usage, down: false); } catch { /* keep lifting */ }
+            _keysDown.Clear();
+            foreach (var which in _buttonsDown.ToArray())
+                try { Button(which, down: false); } catch { /* keep lifting */ }
+            _buttonsDown.Clear();
+            try { SyncModifiers(0); } catch { /* ignore */ }
+            _modsHeld = 0;
+        }
     }
+
+    // A receiver value is bounded: a buggy or hostile one must not throw the pointer away or flood the wheel
+    internal const int MaxMovePixels = 4096;
+    internal const int MaxWheelDelta = 120 * 50;
+    // A continuous (trackpad) scroll unit is a point; one wheel notch is 120 and about 40 points
+    internal const float ContinuousWheelScale = 3f;
+
+    internal static int ClampInt(double v, int limit) =>
+        (int)Math.Clamp(Math.Round(v), -limit, limit);
 
     private void Move(float dxPoints, float dyPoints)
     {
         if (!float.IsFinite(dxPoints) || !float.IsFinite(dyPoints)) return;
         var scale = DpiScaleAtCursor();
-        var dx = (int)Math.Round(dxPoints * scale);
-        var dy = (int)Math.Round(dyPoints * scale);
+        var dx = ClampInt(dxPoints * (double)scale, MaxMovePixels);
+        var dy = ClampInt(dyPoints * (double)scale, MaxMovePixels);
         if (dx == 0 && dy == 0) return;
         Send(Mouse(dx, dy, 0, MouseeventfMove));
     }
@@ -96,17 +116,20 @@ public sealed class RemoteInputPlayer : IRemoteInputPlaying
         var scale = DpiScaleAtCursor();
         if (dy != 0)
         {
-            // Wire +dy = up = Windows positive WHEEL_DELTA. Hub (Mac) flips before forward; do not negate here.
-            var delta = continuous ? (int)Math.Round(dy * scale) : dy * 120;
+            // Wire +dy = up = Windows positive WHEEL_DELTA. the Receiver forwards the value as the iMac plays it; do not negate here.
+            var delta = WheelDelta(dy, continuous, scale);
             if (delta != 0) Send(Mouse(0, 0, unchecked((uint)delta), MouseeventfWheel));
         }
         if (dx != 0)
         {
             // Wire +dx is left; Windows +HWHEEL is right — negate.
-            var delta = continuous ? (int)Math.Round(-dx * scale) : -dx * 120;
+            var delta = WheelDelta(-(long)dx, continuous, scale);
             if (delta != 0) Send(Mouse(0, 0, unchecked((uint)delta), MouseeventfHwheel));
         }
     }
+
+    internal static int WheelDelta(long units, bool continuous, float scale) =>
+        ClampInt(continuous ? units * (double)scale * ContinuousWheelScale : units * 120.0, MaxWheelDelta);
 
     private void Key(ushort usage, bool down)
     {
@@ -138,12 +161,9 @@ public sealed class RemoteInputPlayer : IRemoteInputPlaying
         SyncMod(InputModifiers.Alt, KeyMap.VkLMenu, held);
         SyncMod(InputModifiers.Meta, KeyMap.VkLWin, held);
         var wantCaps = (held & InputModifiers.CapsLock) != 0;
-        if (wantCaps != _capsOn)
-        {
-            // Caps Lock is a toggle key: one down+up flips the LED/state.
+        // Caps Lock is a toggle key: one down+up flips it, so it is read from the real state, not remembered
+        if (wantCaps != CapsLockOn())
             TapVk((ushort)0x14);
-            _capsOn = wantCaps;
-        }
         _modsHeld = held;
     }
 
@@ -174,6 +194,8 @@ public sealed class RemoteInputPlayer : IRemoteInputPlaying
 
     private static void Send(params Input[] inputs) =>
         SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>());
+
+    private static bool CapsLockOn() => (GetKeyState(0x14) & 1) != 0;
 
     private static float DpiScaleAtCursor()
     {
@@ -221,6 +243,7 @@ public sealed class RemoteInputPlayer : IRemoteInputPlaying
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint count, Input[] inputs, int size);
 
+    [DllImport("user32.dll")] private static extern short GetKeyState(int vk);
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point p);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(Point p, uint flags);
     [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(IntPtr monitor, int type, out uint dpiX, out uint dpiY);
