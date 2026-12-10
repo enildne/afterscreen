@@ -142,6 +142,20 @@ final class InputRouterTests: XCTestCase {
         XCTAssertTrue(warps.isEmpty)
     }
 
+    func testHotkeyWhileHubAwayCyclesBackToReceiver() {
+        let r = router(.hotkey)
+        _ = r.handle(key(0x1D, true, flags: optionDown), at: .zero)
+        _ = r.handle(key(0x1D, false, flags: optionDown), at: .zero)
+        r.receive(.hub(1))
+        XCTAssertEqual(r.handle(key(0x1D, true, flags: optionDown), at: .zero), .swallow)
+        XCTAssertEqual(r.place, .remote)
+        XCTAssertEqual(controls.last, .cycle)
+        _ = r.handle(key(0x1D, false, flags: optionDown), at: .zero)
+        XCTAssertEqual(r.handle(key(0x1D, true, flags: optionDown), at: .zero), .swallow)
+        XCTAssertEqual(r.place, .local)
+        XCTAssertEqual(controls.last, .release)
+    }
+
     func testEdgeModeAlsoReturnsByHotkey() {
         let r = router(.edge)
         _ = r.handle(.move(dx: 5, dy: 0), at: CGPoint(x: 999, y: 200))
@@ -382,9 +396,9 @@ final class InputRouterTests: XCTestCase {
         r.receive(.leave(y: nil, reason: .click))
         r.receive(.position(x: 0.5, y: 0.25))
         XCTAssertEqual(warps, [CGPoint(x: 600, y: 200)])
-        // Once: a second one, or one with no click return before it, is ignored
+        // Hub (and a fresh place): another position while local still warps
         r.receive(.position(x: 0, y: 0))
-        XCTAssertEqual(warps.count, 1)
+        XCTAssertEqual(warps, [CGPoint(x: 600, y: 200), CGPoint(x: 100, y: 50)])
     }
 
     func testTheHotkeySendsTheStreamedPositionOfThePointer() {
@@ -409,17 +423,20 @@ final class InputRouterTests: XCTestCase {
         warps = []
         r.receive(.position(x: 0.5, y: 0.5))
         XCTAssertEqual(warps, [CGPoint(x: 500, y: 300)])
-        // No return before it, or too late: ignored
+        // Still local: hub-style place without a leave also warps
         warps = []
         r.receive(.position(x: 0.1, y: 0.1))
-        XCTAssertTrue(warps.isEmpty)
+        // Float fractions: close, not exact
+        XCTAssertEqual(warps.count, 1)
+        XCTAssertEqual(warps.first?.x ?? 0, 100, accuracy: 0.001)
+        XCTAssertEqual(warps.first?.y ?? 0, 60, accuracy: 0.001)
         _ = r.handle(key(0x1D, false, flags: 0), at: .zero)
         _ = r.handle(key(0x1D, true, flags: optionDown), at: .zero)
         XCTAssertEqual(r.place, .remote)
-        r.receive(.leave(y: nil, reason: .click))
-        r.tick(); r.tick(); r.tick()
+        // While remote (input on the receiver): a position is ignored
+        warps = []
         r.receive(.position(x: 0.5, y: 0.5))
-        XCTAssertTrue(warps.isEmpty, "too late")
+        XCTAssertTrue(warps.isEmpty, "ignored while remote")
     }
 
     func testStreamedDisplayOwnFreeEdgeIsPreferred() {

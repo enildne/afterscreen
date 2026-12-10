@@ -50,10 +50,11 @@ public enum MessageType: UInt8, CaseIterable {
     case receiverOptions = 0x28
     /// A sender's edit; heeded from a proven key or cable
     case setReceiverOptions = 0x29
-    /// Sender's keyboard or mouse event, played on the receiver
-    /// Only on the cursor channel, only to receivers that report `inputInjection`
+    /// Keyboard or mouse event on the cursor channel
+    /// Classic: sender → receiver when welcome has `inputInjection`
+    /// Hub: also receiver → sender when Hello has `remoteInput`
     case inputEvent = 0x2A
-    /// Where input is: enter, leave, release, keepalive, mode
+    /// Where input is: enter, leave, release, keepalive, mode (both ways)
     case inputControl = 0x2B
     /// Sender to receiver: the picture stops, the connection and the input stay; a new `config` starts it again
     /// Sent only to receivers whose welcome has `streamPause`

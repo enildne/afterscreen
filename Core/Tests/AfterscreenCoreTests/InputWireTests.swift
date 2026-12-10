@@ -110,6 +110,14 @@ final class InputWireTests: XCTestCase {
         XCTAssertNil(try JSONWire.decode(Welcome.self, from: Data(old.utf8)).inputInjection)
     }
 
+    func testHelloRemoteInputIsOptional() throws {
+        let old = #"{"protocolVersion":11,"name":"a","model":"b","osVersion":"c"}"#
+        XCTAssertNil(try JSONWire.decode(Hello.self, from: Data(old.utf8)).remoteInput)
+        var hello = try JSONWire.decode(Hello.self, from: Data(old.utf8))
+        hello.remoteInput = true
+        XCTAssertEqual(try JSONWire.decode(Hello.self, from: JSONWire.encode(hello)).remoteInput, true)
+    }
+
     func testStreamPauseIsOptionalAndStreamStopHasItsNumber() throws {
         let old = #"{"protocolVersion":11,"name":"a","modelID":"b","marketingName":"c","osVersion":"d","gpuNames":[],"panelPixels":{"width":1,"height":1},"panelPoints":{"width":1,"height":1},"hevcDecode":true,"h264Decode":true,"bc7":true,"hevcMain10Decode":false,"audioPlayback":false,"channelToken":0}"#
         var welcome = try JSONWire.decode(Welcome.self, from: Data(old.utf8))

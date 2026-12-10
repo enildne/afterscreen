@@ -45,9 +45,12 @@ public struct Hello: Codable, Equatable {
     public var repair: Bool?
     /// Takes `receiverOptions`; older senders close on it
     public var readsOptions: Bool?
+    /// Accepts keyboard and mouse from the receiver (inputEvent sealed receiver → sender)
+    /// Absent or false: older senders, and senders that only drive the receiver
+    public var remoteInput: Bool?
 
     public init(protocolVersion: Int, name: String, model: String, osVersion: String, senderID: String? = nil, nonce: Data? = nil,
-                paired: Bool? = nil, repair: Bool? = nil, readsOptions: Bool? = nil) {
+                paired: Bool? = nil, repair: Bool? = nil, readsOptions: Bool? = nil, remoteInput: Bool? = nil) {
         self.protocolVersion = protocolVersion
         self.name = name
         self.model = model
@@ -57,6 +60,7 @@ public struct Hello: Codable, Equatable {
         self.paired = paired
         self.repair = repair
         self.readsOptions = readsOptions
+        self.remoteInput = remoteInput
     }
 }
 
@@ -84,9 +88,12 @@ public struct AuthChallenge: Codable, Equatable {
 /// Opens a handover, or answers one: a fresh nonce
 public struct HandoverNonce: Codable, Equatable {
     public var nonce: Data
+    /// A sender's request names itself, so a receiver with several senders knows whose session it takes over
+    public var senderID: String?
 
-    public init(nonce: Data) {
+    public init(nonce: Data, senderID: String? = nil) {
         self.nonce = nonce
+        self.senderID = senderID
     }
 }
 
@@ -628,10 +635,17 @@ public enum InputControl: Equatable {
     /// - sender → receiver, right after an enter by the hotkey, when the sender's pointer is on the streamed display:
     ///   where it was; the receiver puts its pointer at the same place on the picture
     case position(x: Float, y: Float)
+    /// Sender → receiver: while input stays remote, stop routing to another sender and play on this Mac again
+    case cycle
+    /// Receiver → sender: 0 input plays on the receiver Mac, 1 routed to another sender (click target)
+    /// When 1, the sender's next hotkey sends `cycle` (back to this Mac) instead of `release`
+    case hub(UInt8)
 }
 
-/// Keyboard and mouse sharing, as inputEvent (0x2A, sender → receiver) and inputControl (0x2B, both ways)
-/// Both ride the cursor channel; only to a receiver whose welcome says `inputInjection`
+/// Keyboard and mouse sharing, as inputEvent (0x2A) and inputControl (0x2B)
+/// Classic sharing: inputEvent is sender → receiver, only when welcome has `inputInjection`
+/// Hub / remote playback: inputEvent may also be receiver → sender when Hello has `remoteInput`
+/// inputControl stays both ways; leave (and release, when sealed receiver → sender) end remote playback on the sender
 /// Each payload ends with `u32 seq, u8[16] tag` (see `InputAuth`); the layouts below are what comes before
 /// Little-endian; payload = u8 kind, then the fields:
 ///
@@ -714,6 +728,8 @@ public enum InputWire {
             if flags != 0 { w.u8(flags) }
         case let .position(x, y):
             w.u8(6); w.f32(x); w.f32(y)
+        case .cycle: w.u8(7)
+        case let .hub(v): w.u8(8); w.u8(v)
         }
         return w.data
     }
@@ -739,6 +755,8 @@ public enum InputWire {
             let x = try r.f32(), y = try r.f32()
             guard x.isFinite, y.isFinite else { throw FramingError.invalid("input position") }
             return .position(x: min(max(x, 0), 1), y: min(max(y, 0), 1))
+        case 7: return .cycle
+        case 8: return .hub(try r.u8())
         case let kind: throw FramingError.invalid("input control \(kind)")
         }
     }

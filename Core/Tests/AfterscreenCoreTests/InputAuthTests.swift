@@ -64,6 +64,16 @@ final class InputAuthTests: XCTestCase {
         XCTAssertNil(wrongSecret.open(.inputEvent, s.seal(.inputEvent, Data([1]))!))
     }
 
+    func testReceiverToSenderInputEventOpens() {
+        let key = InputAuth.channelKey(secret: secret, senderNonce: nonce)
+        var sealer = InputAuth.Sealer(key: key, direction: .receiverToSender)
+        var opener = InputAuth.Opener(key: key, direction: .receiverToSender)
+        let payload = InputWire.encode(InputEvent.move(dx: 3, dy: -1))
+        XCTAssertEqual(opener.open(.inputEvent, sealer.seal(.inputEvent, payload)!), payload)
+        var classic = InputAuth.Opener(key: key, direction: .senderToReceiver)
+        XCTAssertNil(classic.open(.inputEvent, sealer.seal(.inputEvent, payload)!), "wrong direction")
+    }
+
     func testChannelHelloRoundTripAndPlainForm() throws {
         let proof = InputAuth.channelProof(secret: secret, token: 9, senderNonce: nonce)
         let full = ChannelHello(token: 9, senderNonce: nonce, proof: proof)

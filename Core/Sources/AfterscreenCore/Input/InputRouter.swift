@@ -151,6 +151,8 @@ public final class InputRouter {
     }
     public var hotkey = InputHotkey.standard
     public var edge: InputEdge?
+    /// Receiver routed input to another sender; the next hotkey asks for this Mac again (`cycle`)
+    private var hubAway = false
     /// A receiver that plays input, over a live channel
     public var available = false {
         didSet {
@@ -261,11 +263,17 @@ public final class InputRouter {
                 if !down { withheldKeys.remove(usage) }
                 return .swallow
             }
-            // The hotkey brings input back, in either mode: a way out that needs nothing from the receiver
+            // On a hub peer: hotkey returns to the receiver Mac. Else: hotkey returns here.
             if down, !autorepeat, hotkey.matches(usage: usage, modifiers: mods) {
                 withheldKeys.insert(usage)
-                returnToLocal(notify: true)
-                positionWait = InputRouter.positionWaitTicks
+                if hubAway {
+                    hubAway = false
+                    liftRemote()
+                    sendControl?(.cycle)
+                } else {
+                    returnToLocal(notify: true)
+                    positionWait = InputRouter.positionWaitTicks
+                }
                 return .swallow
             }
             // Pressed here before the switch: the sender sees its up, and its repeats go nowhere
@@ -288,9 +296,9 @@ public final class InputRouter {
 
     /// A control from the receiver
     public func receive(_ control: InputControl) {
-        // After a hotkey or click return: where the receiver's pointer was, on the stream; the pointer goes there
+        // Receiver places this pointer on the streamed display (return-from-receiver, or hub click on that stream)
         if case let .position(x, y) = control {
-            guard place == .local, positionWait > 0, let area = streamArea?(), area.width > 0, area.height > 0 else { return }
+            guard place == .local, let area = streamArea?(), area.width > 0, area.height > 0 else { return }
             positionWait = 0
             warp?(CGPoint(x: area.minX + CGFloat(x) * area.width, y: area.minY + CGFloat(y) * area.height))
             return
@@ -302,11 +310,15 @@ public final class InputRouter {
         case let .leave(y, reason):
             // Sent back at once: the receiver refuses; the edge rests a while
             if reason == .timeout, ticksSinceEnter <= 1 { refusedTicks = InputRouter.refusalPause }
+            hubAway = false
             returnToLocal(notify: false, at: y)
             // A click or the menu on the receiver, with no position: the pointer sits where it went out, at the edge,
             // and the first nudge would take it out again; it must move inward first
             if reason == .click || reason == .menu { edgeArmed = false }
             if reason == .click { positionWait = InputRouter.positionWaitTicks }
+        case let .hub(v):
+            hubAway = v != 0
+            silentTicks = 0
         default:
             break
         }
@@ -332,6 +344,7 @@ public final class InputRouter {
 
     private func enter(y: Float?, reason: InputControl.Reason) {
         place = .remote
+        hubAway = false
         silentTicks = 0
         ticksSinceEnter = 0
         heldKeys = []
@@ -341,11 +354,22 @@ public final class InputRouter {
         onPlace?(.remote)
     }
 
+    /// Ups for keys and buttons sent while remote, without leaving the receiver
+    private func liftRemote() {
+        for u in heldKeys { sendEvent?(.key(usage: u, down: false, modifiers: lastModifiers & ~hiddenModifiers, autorepeat: false)) }
+        for b in heldButtons { sendEvent?(.button(button: b, down: false, clickCount: 1)) }
+        withheldKeys.formUnion(heldKeys)
+        withheldButtons.formUnion(heldButtons)
+        heldKeys = []
+        heldButtons = []
+    }
+
     /// `notify`: this side ends it, so the receiver lifts what it holds
     /// `y`: down the edge, where the pointer comes back
     public func returnToLocal(notify: Bool, at y: Float? = nil) {
         guard place == .remote else { return }
         place = .local
+        hubAway = false
         withheldKeys.formUnion(heldKeys)
         withheldButtons.formUnion(heldButtons)
         heldKeys = []
