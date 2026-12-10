@@ -110,6 +110,17 @@ public abstract record InputControl
 
     /// <summary>Where a pointer is on the stream's picture, 0..1 across and down, in both directions (see the README).</summary>
     public sealed record Position(float X, float Y) : InputControl;
+
+    /// <summary>
+    /// Sender to receiver (kind 7): the hotkey while the receiver routes this sender's input on to another sender. Lifts nothing
+    /// there; the receiver moves input on to the next place in its cycle.
+    /// </summary>
+    public sealed record Cycle : InputControl;
+
+    /// <summary>
+    /// Receiver to sender (kind 8): non-zero, the receiver routes this sender's input on to another sender; zero, it plays here.
+    /// </summary>
+    public sealed record Hub(byte Away) : InputControl;
 }
 
 public static class InputWire
@@ -192,6 +203,12 @@ public static class InputWire
             case InputControl.Position p:
                 w.U8(6); w.F32(p.X); w.F32(p.Y);
                 break;
+            case InputControl.Cycle:
+                w.U8(7);
+                break;
+            case InputControl.Hub h:
+                w.U8(8); w.U8(h.Away);
+                break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(c));
         }
@@ -242,6 +259,8 @@ public static class InputWire
                 if (!float.IsFinite(x) || !float.IsFinite(y)) throw new FramingException("input position");
                 return new InputControl.Position(Math.Min(Math.Max(x, 0), 1), Math.Min(Math.Max(y, 0), 1));
             }
+            case 7: return new InputControl.Cycle();
+            case 8: return new InputControl.Hub(r.U8());
             case var kind: throw new FramingException($"input control {kind}");
         }
     }

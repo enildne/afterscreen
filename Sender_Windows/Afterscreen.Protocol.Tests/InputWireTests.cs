@@ -37,6 +37,9 @@ public class InputWireTests
             new InputControl.Mode(2, InputSide.Right),
             new InputControl.Mode(1, InputSide.Bottom),
             new InputControl.Position(0.25f, 0.75f),
+            new InputControl.Cycle(),
+            new InputControl.Hub(0),
+            new InputControl.Hub(1),
         };
         foreach (var c in controls) Assert.Equal(c, InputWire.DecodeControl(InputWire.Encode(c)));
     }
@@ -96,12 +99,36 @@ public class InputWireTests
     }
 
     [Fact]
+    public void CycleAndHubBytes()
+    {
+        Assert.Equal(new byte[] { 7 }, InputWire.Encode(new InputControl.Cycle()));
+        Assert.Equal(new byte[] { 8, 1 }, InputWire.Encode(new InputControl.Hub(1)));
+        Assert.Equal(new InputControl.Hub(0), InputWire.DecodeControl(new byte[] { 8, 0 }));
+        Assert.Equal(new InputControl.Hub(7), InputWire.DecodeControl(new byte[] { 8, 7 })); // any non-zero means away
+        Assert.Equal(new InputControl.Cycle(), InputWire.DecodeControl(new byte[] { 7 }));
+    }
+
+    [Fact]
+    public void HandoverNonceCarriesTheSenderIdOnlyWhenThereIsOne()
+    {
+        var with = System.Text.Encoding.UTF8.GetString(JsonWire.Message(MessageType.Handover,
+            new HandoverNonce { Nonce = new byte[] { 1, 2 }, SenderID = "abc" }).Payload);
+        Assert.Contains("\"senderID\":\"abc\"", with);
+        var without = System.Text.Encoding.UTF8.GetString(JsonWire.Message(MessageType.Handover,
+            new HandoverNonce { Nonce = new byte[] { 1, 2 } }).Payload);
+        Assert.DoesNotContain("senderID", without);
+        Assert.Equal("abc", JsonWire.Decode<HandoverNonce>(System.Text.Encoding.UTF8.GetBytes(with)).SenderID);
+    }
+
+    [Fact]
     public void BadDataThrows()
     {
         Assert.Throws<FramingException>(() => InputWire.DecodeEvent(Array.Empty<byte>()));
         Assert.Throws<FramingException>(() => InputWire.DecodeEvent(new byte[] { 9 }));
         Assert.Throws<FramingException>(() => InputWire.DecodeEvent(new byte[] { 1, 0, 0 }));
         Assert.Throws<FramingException>(() => InputWire.DecodeControl(new byte[] { 9 }));
+        Assert.Throws<FramingException>(() => InputWire.DecodeControl(new byte[] { 0 }));
+        Assert.Throws<FramingException>(() => InputWire.DecodeControl(new byte[] { 8 })); // a hub with no value
         var enter = InputWire.Encode(new InputControl.Enter(0, InputControl.Reason.Edge, 0));
         Assert.Throws<FramingException>(() => InputWire.DecodeControl(enter.AsSpan(0, enter.Length - 3)));
         var badReason = InputWire.Encode(new InputControl.Leave(0, InputControl.Reason.Edge));
