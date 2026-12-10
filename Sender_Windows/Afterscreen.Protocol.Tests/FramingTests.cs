@@ -22,6 +22,27 @@ public class FramingTests
     }
 
     [Fact]
+    public void HelloRemoteInputIsCamelCaseAndOmittedWhenOff()
+    {
+        var on = System.Text.Encoding.UTF8.GetString(JsonWire.Encode(new Hello
+        {
+            ProtocolVersion = 11,
+            Name = "pc",
+            RemoteInput = true,
+        }));
+        Assert.Contains("\"remoteInput\":true", on);
+        var decoded = JsonWire.Decode<Hello>(System.Text.Encoding.UTF8.GetBytes(on));
+        Assert.True(decoded.RemoteInput);
+
+        var off = System.Text.Encoding.UTF8.GetString(JsonWire.Encode(new Hello
+        {
+            ProtocolVersion = 11,
+            Name = "pc",
+        }));
+        Assert.DoesNotContain("remoteInput", off);
+    }
+
+    [Fact]
     public void TileFrame_RefinementFlag_RoundTrips()
     {
         var msg = new Message(MessageType.TileFrame, TileFlags.Refinement, new byte[] { 9, 8, 7 });

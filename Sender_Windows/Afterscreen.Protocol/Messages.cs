@@ -59,6 +59,11 @@ public sealed class Hello
     public bool? Paired { get; set; }
     public bool? Repair { get; set; }
     public bool? ReadsOptions { get; set; }
+    /// <summary>
+    /// This sender plays Receiver→Sender <c>inputEvent</c> (another sender's keyboard and mouse, forwarded by the receiver).
+    /// Absent / false: older behaviour; the receiver does not offer this PC as a share-input target.
+    /// </summary>
+    public bool? RemoteInput { get; set; }
 }
 
 public enum AuthMode
@@ -84,6 +89,9 @@ public sealed class HandoverNonce
 {
     [JsonConverter(typeof(Base64ByteArrayConverter))]
     public byte[] Nonce { get; set; } = Array.Empty<byte>();
+
+    /// <summary>The sender's lasting identity (as in Hello), so the receiver routes the handover to this sender's lane. Optional.</summary>
+    public string? SenderID { get; set; }
 }
 
 public sealed class AuthProof
