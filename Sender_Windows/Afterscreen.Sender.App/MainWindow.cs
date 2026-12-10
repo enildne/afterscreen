@@ -97,10 +97,10 @@ public sealed class MainWindow : Window
             MaxHeight = Math.Max(320, wa.Height - 16);
             if (!_placed)
             {
-                // First time: above the notification area, where the tray icon is
+                // First time: top-right of the work area (tray opens from the corner; keep the title bar reachable)
                 UpdateLayout();
                 Left = wa.Right - Width - 12;
-                Top = Math.Max(wa.Top + 8, wa.Bottom - 700);
+                Top = wa.Top + 8;
                 _placed = true;
             }
             Show();
@@ -762,6 +762,11 @@ public sealed class MainWindow : Window
                 L10n.T($"Needs Ctrl, Alt or Windows. Sends input to {receiver} and brings it back, in either mode. Esc cancels.",
                        $"Ctrl, Alt, Windows 중 하나가 필요합니다. 어느 방식에서든 {receiver}로 넘길 때와 돌아올 때 씁니다. Esc로 취소합니다.")));
         }
+        // Mac: always available (not gated by Share input); on takes effect from the next connection
+        rows.Add(Ui.SwitchRow(L10n.T($"Accept keyboard and mouse from {receiver}", $"{receiver}의 키보드·마우스 받기"),
+            _m.Settings.RemoteInput, _m.SetRemoteInput,
+            L10n.T($"When {receiver} routes its keyboard and mouse to {mac}, they play here. Takes effect from the next connection when turned on.",
+                   $"{receiver}가 키보드·마우스를 {mac}로 넘기면 여기서 재생합니다. 켜면 다음 연결부터 적용됩니다.")));
         var status = _m.InputStatus switch
         {
             Afterscreen.Sender.Input.InputStatus.OnReceiver => L10n.T($"Input is on {receiver}", $"입력이 {receiver}에 있습니다"),

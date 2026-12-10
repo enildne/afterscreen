@@ -42,11 +42,28 @@ public sealed class InputSession : IDisposable
     private bool _remoteActive;
     private InputStatus _status = InputStatus.Off;
 
+    private bool _acceptRemoteInput;
+
     /// <summary>
     /// Hello advertised <c>remoteInput</c>: play Receiver→Sender <see cref="InputEvent"/>s on this PC.
-    /// Default off; set before the cursor channel carries remote input.
+    /// Default off; set before the cursor channel carries remote input. Off lifts held keys at once.
     /// </summary>
-    public bool AcceptRemoteInput { get; set; }
+    public bool AcceptRemoteInput
+    {
+        get => _acceptRemoteInput;
+        set
+        {
+            if (_acceptRemoteInput == value) return;
+            _acceptRemoteInput = value;
+            if (value) return;
+            // Mac InputSession.acceptsRemote didSet: lift; also end playback so local capture can attach again.
+            var resume = false;
+            lock (_gate) resume = EndRemotePlayback();
+            if (!resume) return;
+            lock (_gate) Attach();
+            Refresh();
+        }
+    }
 
     /// <summary>The Hangul key and Caps Lock sent to the receiver as Shift+Space (its way to switch a Korean input source).</summary>
     public void SetInputSourceKeys(bool hangul, bool capsLock)
