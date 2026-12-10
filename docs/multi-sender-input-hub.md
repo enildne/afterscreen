@@ -80,8 +80,15 @@ Windows 쪽 변경은 `win afterscreen` 세션이 따로 커밋한다.
 - 소리와 패널 밝기는 Main Sender만 따른다.
 - 스트림 창 위치는 Sender ID 기준이다.
 
+## Linux Sender
+
+Mac / Windows와 같은 프로토콜.
+
+- `Hello.remoteInput` (`AFTERSCREEN_REMOTE_INPUT=1`), 수신 `inputEvent`의 uinput 재생, `leave`/`release` 때 눌린 키 해제.
+- 소스일 때를 위한 `cycle`/`hub` (`InputRouter`), hub 클릭 위치 `Position` 워프(로컬일 때).
+- 스크롤: Mac과 같이 와이어 부호를 그대로 재생(수직은 Receiver가 Windows만 뒤집음).
+
 ## 남은 것
 
-- Linux Sender: 원격 입력 재생과 `cycle`/`hub`.
 - 키맵: Sender 종류에 따른 키 대응 차이.
 - 전체 화면 모드에서의 입력 허브.
