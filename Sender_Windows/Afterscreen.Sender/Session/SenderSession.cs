@@ -155,6 +155,7 @@ public sealed partial class SenderSession : IDisposable
             Paired = pairedHint,
             Repair = repair ? true : null,
             ReadsOptions = true,
+            RemoteInput = AcceptRemoteInput ? true : null,
         };
         _conn.Send(JsonWire.Message(MessageType.Hello, hello));
 

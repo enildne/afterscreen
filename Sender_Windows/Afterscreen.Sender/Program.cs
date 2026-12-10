@@ -277,6 +277,9 @@ static async Task<int> RunStream(string[] args)
         // Dev: AFTERSCREEN_REPAIR=1 asks the receiver to pair with a code again (a receiver plays input only for a paired sender or a cable)
         if (Environment.GetEnvironmentVariable("AFTERSCREEN_REPAIR") == "1" && peerDeviceId is { Length: > 0 })
             SenderSession.Disown(peerDeviceId);
+        // Dev: AFTERSCREEN_REMOTE_INPUT=1 advertises Hello.remoteInput and plays Receiver→Sender inputEvent on this PC
+        if (Environment.GetEnvironmentVariable("AFTERSCREEN_REMOTE_INPUT") == "1")
+            session.AcceptRemoteInput = true;
         // Dev: AFTERSCREEN_INPUT=hotkeyOnly|hotkey|edge shares this PC's keyboard and mouse with the receiver;
         // AFTERSCREEN_INPUT_SIDE=right|left|top|bottom is the edge for edge mode
         var inputMode = Environment.GetEnvironmentVariable("AFTERSCREEN_INPUT")?.ToLowerInvariant() switch

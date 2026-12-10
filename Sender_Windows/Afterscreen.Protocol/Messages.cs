@@ -59,6 +59,11 @@ public sealed class Hello
     public bool? Paired { get; set; }
     public bool? Repair { get; set; }
     public bool? ReadsOptions { get; set; }
+    /// <summary>
+    /// This sender plays Receiver→Sender <c>inputEvent</c> (another sender's keyboard and mouse, forwarded by the receiver).
+    /// Absent / false: older behaviour; the receiver does not offer this PC as a share-input target.
+    /// </summary>
+    public bool? RemoteInput { get; set; }
 }
 
 public enum AuthMode

@@ -20,6 +20,12 @@ public sealed partial class SenderSession
     private bool _inputHangulKey = true;
     private bool _inputCapsKey = true;
 
+    /// <summary>
+    /// Hello <c>remoteInput</c>: this PC plays keyboard and mouse forwarded by the receiver (default off).
+    /// Set before <see cref="RunAsync"/> so the Hello advertises it.
+    /// </summary>
+    public bool AcceptRemoteInput { get; set; }
+
     /// <summary>Keyboard and mouse sharing, and why it may not run.</summary>
     public InputStatus InputStatus { get; private set; } = InputStatus.Off;
 
@@ -138,8 +144,11 @@ public sealed partial class SenderSession
         StopInput();
         var resolved = ResolvedInput();
         var input = new InputSession(resolved.Mode, _inputHotkey, resolved.Side, _inputFlags, welcome.InputInjection == true, StreamMonitorRect);
+        input.AcceptRemoteInput = AcceptRemoteInput;
         if (resolved.Mode != InputSharingMode.Off)
             Console.WriteLine($"[input] receiver plays input: {welcome.InputInjection == true}; mode {resolved.Mode}, edge {resolved.Side}, hotkey {_inputHotkey.Label}");
+        if (AcceptRemoteInput)
+            Console.WriteLine("[input] remoteInput=true (plays Receiver→Sender inputEvent)");
         input.OnStatus = status =>
         {
             InputStatus = status;

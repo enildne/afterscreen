@@ -1,0 +1,226 @@
+using System.Drawing;
+using System.Runtime.InteropServices;
+using Afterscreen.Protocol;
+
+namespace Afterscreen.Sender.Input;
+
+/// <summary>Plays Receiver→Sender <see cref="InputEvent"/>s on this PC (Mac Receiver <c>InputInjector</c> counterpart).</summary>
+public interface IRemoteInputPlaying
+{
+    void Play(InputEvent e);
+    void LiftAll();
+}
+
+/// <summary>
+/// Injects HID events with <c>SendInput</c>. Moves are logical points × the pointer's monitor DPI scale.
+/// Injected events carry the LL hook "injected" flag, so a running capture does not echo them — still stop the hooks
+/// while remote play is active (see <see cref="InputSession"/>).
+/// </summary>
+public sealed class RemoteInputPlayer : IRemoteInputPlaying
+{
+    private readonly HashSet<ushort> _keysDown = new();
+    private readonly HashSet<byte> _buttonsDown = new();
+    private byte _modsHeld;
+    private bool _capsOn;
+
+    public void Play(InputEvent e)
+    {
+        switch (e)
+        {
+            case InputEvent.Move m:
+                Move(m.Dx, m.Dy);
+                break;
+            case InputEvent.Button b:
+                Button(b.Which, b.Down);
+                break;
+            case InputEvent.Scroll s:
+                Scroll(s.Dx, s.Dy, s.Continuous);
+                break;
+            case InputEvent.Key k:
+                SyncModifiers(k.Modifiers);
+                Key(k.Usage, k.Down);
+                break;
+            case InputEvent.ModifiersChanged mods:
+                SyncModifiers(mods.Held);
+                break;
+        }
+    }
+
+    public void LiftAll()
+    {
+        foreach (var usage in _keysDown.ToArray())
+            Key(usage, down: false);
+        _keysDown.Clear();
+        foreach (var which in _buttonsDown.ToArray())
+            Button(which, down: false);
+        _buttonsDown.Clear();
+        SyncModifiers(0);
+    }
+
+    private void Move(float dxPoints, float dyPoints)
+    {
+        if (!float.IsFinite(dxPoints) || !float.IsFinite(dyPoints)) return;
+        var scale = DpiScaleAtCursor();
+        var dx = (int)Math.Round(dxPoints * scale);
+        var dy = (int)Math.Round(dyPoints * scale);
+        if (dx == 0 && dy == 0) return;
+        Send(Mouse(dx, dy, 0, MouseeventfMove));
+    }
+
+    private void Button(byte which, bool down)
+    {
+        uint flags;
+        uint data = 0;
+        switch (which)
+        {
+            case 0: flags = down ? MouseeventfLeftdown : MouseeventfLeftup; break;
+            case 1: flags = down ? MouseeventfRightdown : MouseeventfRightup; break;
+            case 2: flags = down ? MouseeventfMiddledown : MouseeventfMiddleup; break;
+            case 3:
+                flags = down ? MouseeventfXdown : MouseeventfXup;
+                data = Xbutton1;
+                break;
+            case 4:
+                flags = down ? MouseeventfXdown : MouseeventfXup;
+                data = Xbutton2;
+                break;
+            default: return;
+        }
+        if (down) _buttonsDown.Add(which);
+        else _buttonsDown.Remove(which);
+        Send(Mouse(0, 0, data, flags));
+    }
+
+    private void Scroll(int dx, int dy, bool continuous)
+    {
+        var scale = DpiScaleAtCursor();
+        if (dy != 0)
+        {
+            var delta = continuous ? (int)Math.Round(dy * scale) : dy * 120;
+            if (delta != 0) Send(Mouse(0, 0, unchecked((uint)delta), MouseeventfWheel));
+        }
+        if (dx != 0)
+        {
+            // Wire +dx is left; Windows +hwheel is right — flip.
+            var delta = continuous ? (int)Math.Round(-dx * scale) : -dx * 120;
+            if (delta != 0) Send(Mouse(0, 0, unchecked((uint)delta), MouseeventfHwheel));
+        }
+    }
+
+    private void Key(ushort usage, bool down)
+    {
+        if (usage == 0) return;
+        if (!KeyMap.TryScanForUsage(usage, out var scan, out var extended)) return;
+        var vk = KeyMap.VirtualKeyForUsage(usage);
+        if (down) _keysDown.Add(usage);
+        else _keysDown.Remove(usage);
+        uint flags = KeyeventfScancode | (down ? 0u : KeyeventfKeyup) | (extended ? KeyeventfExtendedkey : 0u);
+        Send(new Input
+        {
+            Type = InputKeyboard,
+            U = new InputUnion
+            {
+                Ki = new KeybdInput
+                {
+                    Vk = vk,
+                    Scan = scan,
+                    Flags = flags,
+                },
+            },
+        });
+    }
+
+    private void SyncModifiers(byte held)
+    {
+        SyncMod(InputModifiers.Shift, KeyMap.VkLShift, held);
+        SyncMod(InputModifiers.Control, KeyMap.VkLControl, held);
+        SyncMod(InputModifiers.Alt, KeyMap.VkLMenu, held);
+        SyncMod(InputModifiers.Meta, KeyMap.VkLWin, held);
+        var wantCaps = (held & InputModifiers.CapsLock) != 0;
+        if (wantCaps != _capsOn)
+        {
+            // Caps Lock is a toggle key: one down+up flips the LED/state.
+            TapVk((ushort)0x14);
+            _capsOn = wantCaps;
+        }
+        _modsHeld = held;
+    }
+
+    private void SyncMod(byte bit, uint vk, byte held)
+    {
+        var want = (held & bit) != 0;
+        var have = (_modsHeld & bit) != 0;
+        if (want == have) return;
+        Send(VkInput((ushort)vk, up: !want));
+    }
+
+    private static void TapVk(ushort vk)
+    {
+        Send(VkInput(vk, up: false), VkInput(vk, up: true));
+    }
+
+    private static Input VkInput(ushort vk, bool up) => new()
+    {
+        Type = InputKeyboard,
+        U = new InputUnion { Ki = new KeybdInput { Vk = vk, Flags = up ? KeyeventfKeyup : 0u } },
+    };
+
+    private static Input Mouse(int dx, int dy, uint data, uint flags) => new()
+    {
+        Type = InputMouse,
+        U = new InputUnion { Mi = new MouseInput { Dx = dx, Dy = dy, MouseData = data, Flags = flags } },
+    };
+
+    private static void Send(params Input[] inputs) =>
+        SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>());
+
+    private static float DpiScaleAtCursor()
+    {
+        try
+        {
+            GetCursorPos(out var p);
+            var monitor = MonitorFromPoint(p, MonitorDefaultToNearest);
+            if (monitor != IntPtr.Zero && GetDpiForMonitor(monitor, 0, out var dpiX, out _) == 0 && dpiX > 0)
+                return dpiX / 96f;
+        }
+        catch
+        {
+            // Older Windows: 100 %
+        }
+        return 1f;
+    }
+
+    private const uint InputMouse = 0, InputKeyboard = 1;
+    private const uint KeyeventfExtendedkey = 0x0001, KeyeventfKeyup = 0x0002, KeyeventfScancode = 0x0008;
+    private const uint MouseeventfMove = 0x0001;
+    private const uint MouseeventfLeftdown = 0x0002, MouseeventfLeftup = 0x0004;
+    private const uint MouseeventfRightdown = 0x0008, MouseeventfRightup = 0x0010;
+    private const uint MouseeventfMiddledown = 0x0020, MouseeventfMiddleup = 0x0040;
+    private const uint MouseeventfXdown = 0x0080, MouseeventfXup = 0x0100;
+    private const uint MouseeventfWheel = 0x0800, MouseeventfHwheel = 0x01000;
+    private const uint Xbutton1 = 1, Xbutton2 = 2;
+    private const uint MonitorDefaultToNearest = 2;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KeybdInput { public ushort Vk, Scan; public uint Flags, Time; public UIntPtr ExtraInfo; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MouseInput { public int Dx, Dy; public uint MouseData, Flags, Time; public UIntPtr ExtraInfo; }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct InputUnion
+    {
+        [FieldOffset(0)] public MouseInput Mi;
+        [FieldOffset(0)] public KeybdInput Ki;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Input { public uint Type; public InputUnion U; }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint SendInput(uint count, Input[] inputs, int size);
+
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point p);
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(Point p, uint flags);
+    [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(IntPtr monitor, int type, out uint dpiX, out uint dpiY);
+}
