@@ -63,7 +63,7 @@ public sealed class AppSettings
     /// <summary>While the stream is full screen on the receiver, the right or left edge switches input too.</summary>
     public bool InputFullScreenEdge { get; set; }
     public int InputFullScreenSide { get; set; }
-    /// <summary>The wheel's direction flipped while input is on the receiver: up/down (default on, a Mac's own feel) and left/right.</summary>
+    /// <summary>The wheel's direction flipped while input is on the receiver: up/down (default on) and left/right.</summary>
     public bool InputReverseWheel { get; set; } = true;
     public bool InputReverseHWheel { get; set; }
     /// <summary>The Hangul key / Caps Lock go to the receiver as Shift+Space, which is how a Mac switches a Korean input source.</summary>
