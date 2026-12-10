@@ -227,6 +227,8 @@ public sealed class InputRouter
     private int _refusedTicks;
     // Input came back by the edge: the push that brought it must not send it out again at once
     private bool _edgeArmed = true;
+    // The receiver routes this sender's input on to another sender (InputControl.Hub): the hotkey cycles on instead of returning
+    private bool _hubAway;
 
     public const float ArmDepth = 12;
     public const int PositionWaitTicks = 2;
@@ -317,6 +319,13 @@ public sealed class InputRouter
                 if (key.Down && !key.AutoRepeat && Hotkey.Matches(key.Usage, key.Modifiers))
                 {
                     _withheldKeys.Add(key.Usage);
+                    if (_hubAway)
+                    {
+                        // Input is on another sender: nothing comes back here. What was sent over is lifted, the receiver stays
+                        // the route, and it moves input on
+                        CycleOn();
+                        return Verdict.Swallow;
+                    }
                     ReturnToLocal(notify: true);
                     _positionWait = PositionWaitTicks;
                     return Verdict.Swallow;
@@ -328,6 +337,8 @@ public sealed class InputRouter
                 SendEvent?.Invoke(new InputEvent.Key(key.Usage, key.Down, (byte)(key.Modifiers & ~_hiddenModifiers), key.AutoRepeat));
                 break;
             case InputEvent.Button b:
+                // Lifted over there already (a cycle), the user still held it: its up goes nowhere
+                if (!b.Down && _withheldButtons.Remove(b.Which)) return Verdict.Swallow;
                 if (!b.Down && !_heldButtons.Contains(b.Which))
                 {
                     _localButtons.Remove(b.Which);
@@ -347,10 +358,10 @@ public sealed class InputRouter
     /// <summary>A control from the receiver.</summary>
     public void Receive(InputControl control)
     {
-        // After a hotkey or click return: where the receiver's pointer was, on the stream; the pointer goes there
+        // Where the receiver's pointer was on the stream (hotkey/click return, or hub route to this PC); warp while Local.
         if (control is InputControl.Position p)
         {
-            if (Where != Place.Local || _positionWait <= 0) return;
+            if (Where != Place.Local) return;
             if (StreamArea?.Invoke() is not { } area || area.Width <= 0 || area.Height <= 0) return;
             _positionWait = 0;
             Warp?.Invoke(new PointF(area.Left + p.X * area.Width, area.Top + p.Y * area.Height));
@@ -360,6 +371,10 @@ public sealed class InputRouter
         switch (control)
         {
             case InputControl.Keepalive:
+                _silentTicks = 0;
+                break;
+            case InputControl.Hub hub:
+                _hubAway = hub.Away != 0;
                 _silentTicks = 0;
                 break;
             case InputControl.Leave leave:
@@ -396,11 +411,28 @@ public sealed class InputRouter
         SendControl?.Invoke(new InputControl.Keepalive());
     }
 
+    /// <summary>The hotkey while the receiver routes input on: lift what was sent, send Cycle, stay with the receiver.</summary>
+    private void CycleOn()
+    {
+        _hubAway = false;
+        foreach (var usage in _heldKeys.ToArray())
+            SendEvent?.Invoke(new InputEvent.Key(usage, false, (byte)(_lastModifiers & ~_hiddenModifiers), false));
+        foreach (var button in _heldButtons.ToArray())
+            SendEvent?.Invoke(new InputEvent.Button(button, false, 1));
+        // Still held down by the user: their ups go nowhere
+        _withheldKeys.UnionWith(_heldKeys);
+        _withheldButtons.UnionWith(_heldButtons);
+        _heldKeys.Clear();
+        _heldButtons.Clear();
+        SendControl?.Invoke(new InputControl.Cycle());
+    }
+
     private void Announce() => SendControl?.Invoke(new InputControl.Mode(_mode.Wire(), _side, _flags));
 
     private void Enter(float? y, InputControl.Reason why)
     {
         Where = Place.Remote;
+        _hubAway = false;
         _silentTicks = 0;
         _ticksSinceEnter = 0;
         _heldKeys.Clear();
@@ -416,6 +448,7 @@ public sealed class InputRouter
     {
         if (Where != Place.Remote) return;
         Where = Place.Local;
+        _hubAway = false;
         _withheldKeys.UnionWith(_heldKeys);
         _withheldButtons.UnionWith(_heldButtons);
         _heldKeys.Clear();

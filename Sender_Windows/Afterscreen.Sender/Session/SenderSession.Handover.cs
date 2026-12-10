@@ -247,7 +247,7 @@ public sealed partial class SenderSession
                         HandoffFailed(reason);
                 };
                 c.Start();
-                c.Send(JsonWire.Message(MessageType.Handover, new HandoverNonce { Nonce = h.Nonce }));
+                c.Send(JsonWire.Message(MessageType.Handover, new HandoverNonce { Nonce = h.Nonce, SenderID = _senderId }));
 
                 h.ProbeDone = new TaskCompletionSource<double>(TaskCreationOptions.RunContinuationsAsynchronously);
                 using (perTry.Token.Register(() => h.ProbeDone.TrySetCanceled()))

@@ -469,9 +469,9 @@ public class InputRouterTests
         r.Receive(new InputControl.Leave(null, InputControl.Reason.Click));
         r.Receive(new InputControl.Position(0.5f, 0.25f));
         Assert.Equal(new[] { new PointF(600, 200) }, _warps.ToArray());
-        // Once: a second one, or one with no click return before it, is ignored
+        // Hub / another position while Local: warp again (no _positionWait gate)
         r.Receive(new InputControl.Position(0, 0));
-        Assert.Single(_warps);
+        Assert.Equal(new[] { new PointF(600, 200), new PointF(100, 50) }, _warps.ToArray());
     }
 
     [Fact]
@@ -489,7 +489,7 @@ public class InputRouterTests
     }
 
     [Fact]
-    public void AHotkeyReturnAlsoTakesThePointerToWhereItWasAndALatePositionIsIgnored()
+    public void AHotkeyReturnWarpsToPositionAndIgnoresPositionWhileRemote()
     {
         var r = Router(InputSharingMode.Hotkey);
         r.StreamArea = () => new RectangleF(0, 0, 1000, 600);
@@ -500,17 +500,17 @@ public class InputRouterTests
         _warps.Clear();
         r.Receive(new InputControl.Position(0.5f, 0.5f));
         Assert.Equal(new[] { new PointF(500, 300) }, _warps.ToArray());
-        // No return before it, or too late: ignored
+        // Still Local: another position warps (hub route), even after the wait ticks
         _warps.Clear();
+        r.Tick(); r.Tick(); r.Tick();
         r.Receive(new InputControl.Position(0.1f, 0.1f));
-        Assert.Empty(_warps);
+        Assert.Equal(new[] { new PointF(100, 60) }, _warps.ToArray());
         r.Handle(Key(0x1D, false, 0), PointF.Empty);
         r.Handle(Key(0x1D, true, OptionDown), PointF.Empty);
         Assert.Equal(InputRouter.Place.Remote, r.Where);
-        r.Receive(new InputControl.Leave(null, InputControl.Reason.Click));
-        r.Tick(); r.Tick(); r.Tick();
+        _warps.Clear();
         r.Receive(new InputControl.Position(0.5f, 0.5f));
-        Assert.Empty(_warps); // too late
+        Assert.Empty(_warps); // not Local
     }
 
     [Fact]
@@ -552,6 +552,98 @@ public class InputRouterTests
         Assert.Equal(InputRouter.Verdict.Pass, r.Handle(Move(0, -30), new PointF(500, 760)));
         Assert.Equal(InputRouter.Verdict.Swallow, r.Handle(Move(0, 40), new PointF(500, 799)));
         Assert.Equal(InputRouter.Place.Remote, r.Where);
+    }
+
+    [Fact]
+    public void HotkeyWithoutAHubStillReturnsWithRelease()
+    {
+        var r = Router(InputSharingMode.Hotkey);
+        r.Handle(Key(0x1D, true, OptionDown), new PointF(10, 10));
+        r.Handle(Key(0x1D, false, OptionDown), new PointF(10, 10));
+        _controls.Clear();
+        Assert.Equal(InputRouter.Verdict.Swallow, r.Handle(Key(0x1D, true, OptionDown), new PointF(10, 10)));
+        Assert.Equal(InputRouter.Place.Local, r.Where);
+        Assert.Equal(new InputControl[] { new InputControl.Release() }, _controls.ToArray());
+    }
+
+    [Fact]
+    public void HotkeyWhileTheReceiverRoutesOnLiftsWhatWasSentSendsCycleAndStaysRemote()
+    {
+        var r = Router(InputSharingMode.Hotkey);
+        r.Handle(Key(0x1D, true, OptionDown), new PointF(10, 10));
+        r.Handle(Key(0x04, true), new PointF(10, 10));
+        r.Handle(Button(0, true), new PointF(10, 10));
+        r.Receive(new InputControl.Hub(1));
+        _controls.Clear();
+        _events.Clear();
+        r.Handle(Key(0x1D, false, OptionDown), new PointF(10, 10)); // the first press's up
+        Assert.Equal(InputRouter.Verdict.Swallow, r.Handle(Key(0x1D, true, OptionDown), new PointF(10, 10)));
+        Assert.Equal(InputRouter.Place.Remote, r.Where);
+        Assert.Equal(new InputControl[] { new InputControl.Cycle() }, _controls.ToArray());
+        Assert.Contains(new InputEvent.Key(0x04, false, 0, false), _events);
+        Assert.Contains(new InputEvent.Button(0, false, 1), _events);
+        // Their ups, still to come from the user, go nowhere
+        _events.Clear();
+        Assert.Equal(InputRouter.Verdict.Swallow, r.Handle(Key(0x04, false), new PointF(10, 10)));
+        Assert.Equal(InputRouter.Verdict.Swallow, r.Handle(Button(0, false), new PointF(10, 10)));
+        Assert.Empty(_events);
+    }
+
+    [Fact]
+    public void CycleClearsTheHubSoTheNextHotkeyReturns()
+    {
+        var r = Router(InputSharingMode.Hotkey);
+        r.Handle(Key(0x1D, true, OptionDown), new PointF(10, 10));
+        r.Receive(new InputControl.Hub(1));
+        r.Handle(Key(0x1D, false, OptionDown), new PointF(10, 10));
+        r.Handle(Key(0x1D, true, OptionDown), new PointF(10, 10)); // cycles on
+        r.Handle(Key(0x1D, false, OptionDown), new PointF(10, 10));
+        _controls.Clear();
+        r.Handle(Key(0x1D, true, OptionDown), new PointF(10, 10));
+        Assert.Equal(InputRouter.Place.Local, r.Where);
+        Assert.Equal(new InputControl[] { new InputControl.Release() }, _controls.ToArray());
+    }
+
+    [Fact]
+    public void HubZeroMeansItPlaysOnTheReceiverAgain()
+    {
+        var r = Router(InputSharingMode.Hotkey);
+        r.Handle(Key(0x1D, true, OptionDown), new PointF(10, 10));
+        r.Receive(new InputControl.Hub(1));
+        r.Receive(new InputControl.Hub(0));
+        _controls.Clear();
+        r.Handle(Key(0x1D, false, OptionDown), new PointF(10, 10));
+        r.Handle(Key(0x1D, true, OptionDown), new PointF(10, 10));
+        Assert.Equal(new InputControl[] { new InputControl.Release() }, _controls.ToArray());
+    }
+
+    [Fact]
+    public void EnteringOrLeavingClearsTheHub()
+    {
+        var r = Router(InputSharingMode.Hotkey);
+        r.Handle(Key(0x1D, true, OptionDown), new PointF(10, 10));
+        r.Receive(new InputControl.Hub(1));
+        r.Receive(new InputControl.Leave(null, InputControl.Reason.Click));
+        Assert.Equal(InputRouter.Place.Local, r.Where);
+        // Entering again: the hotkey returns, it does not cycle
+        r.Handle(Key(0x1D, false, OptionDown), new PointF(10, 10));
+        r.Handle(Key(0x1D, true, OptionDown), new PointF(10, 10));
+        r.Handle(Key(0x1D, false, OptionDown), new PointF(10, 10));
+        _controls.Clear();
+        r.Handle(Key(0x1D, true, OptionDown), new PointF(10, 10));
+        Assert.Equal(new InputControl[] { new InputControl.Release() }, _controls.ToArray());
+    }
+
+    [Fact]
+    public void AHubWhileInputIsHereIsIgnored()
+    {
+        var r = Router(InputSharingMode.Hotkey);
+        r.Receive(new InputControl.Hub(1));
+        r.Handle(Key(0x1D, true, OptionDown), new PointF(10, 10)); // enters
+        r.Handle(Key(0x1D, false, OptionDown), new PointF(10, 10));
+        _controls.Clear();
+        r.Handle(Key(0x1D, true, OptionDown), new PointF(10, 10));
+        Assert.Equal(new InputControl[] { new InputControl.Release() }, _controls.ToArray());
     }
 
     [Fact]
