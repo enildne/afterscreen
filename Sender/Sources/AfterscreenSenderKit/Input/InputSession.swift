@@ -162,6 +162,8 @@ final class InputSession {
         // The receiver moved the keyboard and mouse on, or ended it: what it held here is let go
         switch control {
         case .leave, .release, .enter: player.lift()
+        // The receiver is still holding input for what it plays here
+        case .keepalive: player.heard()
         default: break
         }
         router.receive(control)
