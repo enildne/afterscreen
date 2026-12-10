@@ -83,6 +83,10 @@ pub struct Hello {
     pub repair: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reads_options: Option<bool>,
+    /// This sender plays Receiver→Sender `inputEvent` (keyboard and mouse forwarded by a multi-sender hub).
+    /// Absent / false: older behaviour (sender → receiver only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_input: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
