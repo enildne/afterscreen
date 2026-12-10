@@ -256,7 +256,8 @@ public final class ReceiverSession {
     /// Unaccepted after a challenge, or on a pairing link
     private var gated: Bool { currentPeer == nil && (issued != nil || auth?.required == true) }
     private weak var display: StreamDisplay?
-    private let queue = DispatchQueue(label: "afterscreen.session")
+    /// Shared by the receiver's sessions, so a connection's first message can be read once and handed to its session
+    private let queue: DispatchQueue
     private let decodeQueue: DispatchQueue
     private let received = RateCounter()
     private let metrics = ProcessMetrics()
@@ -283,7 +284,9 @@ public final class ReceiverSession {
 
     /// `auth`: nil or not required streams without pairing
     public init(connection: Connection, hardware: Welcome, display: StreamDisplay, idleTimeout: TimeInterval = 4, auth: ReceiverAuth? = nil,
-                resumeWait: TimeInterval = ReceiverSession.resumeWait, staleAfter: TimeInterval = 3) {
+                resumeWait: TimeInterval = ReceiverSession.resumeWait, staleAfter: TimeInterval = 3,
+                queue: DispatchQueue = DispatchQueue(label: "afterscreen.session")) {
+        self.queue = queue
         self.connection = connection
         self.resumeWait = resumeWait
         self.staleAfter = staleAfter
@@ -326,11 +329,34 @@ public final class ReceiverSession {
             && c.streamPixels.width % 4 == 0 && c.streamPixels.height % 4 == 0 && (1...480).contains(c.frameRate)
     }
 
-    public func start() {
+    /// `first`: a message read from `connection` already, on this session's queue: handled as the first one
+    /// Then the connection is started and bound already too
+    public func start(first: Message? = nil) {
         bind(connection)
-        connection.start(queue: queue, idleTimeout: idleTimeout)
+        if first == nil { connection.start(queue: queue, idleTimeout: idleTimeout) } else { connection.watchIdle(idleTimeout) }
         statsTimer = DispatchSource.repeating(on: queue, every: 1, after: 1) { [weak self] in self?.sendStats() }
         watchTimer = DispatchSource.repeating(on: queue, every: 0.25, after: 0.25) { [weak self] in self?.watchLink() }
+        if let first = first { handle(first) }
+    }
+
+    /// The sender's lasting identity: from its hello, once there is one
+    public var senderID: String? {
+        configLock.lock(); defer { configLock.unlock() }
+        return currentPeer?.senderID ?? pendingHello?.senderID
+    }
+
+    /// Any queue: whether `m`, the first message of a new connection, belongs to this session
+    /// A cursor channel carries this session's token; a handover names its sender, when it says
+    public func claims(_ m: Message) -> Bool {
+        switch m.type {
+        case .cursorChannel:
+            return (try? ChannelHello.decode(m.payload))?.token == channelToken
+        case .handover:
+            guard let id = (try? JSONWire.decode(HandoverNonce.self, from: m.payload))?.senderID else { return false }
+            return id == senderID
+        default:
+            return false
+        }
     }
 
     /// Session queue: tells the screen a link went quiet
@@ -704,6 +730,16 @@ public final class ReceiverSession {
         }
     }
 
+    /// Hub: play keyboard and mouse on a sender that advertised `Hello.remoteInput`
+    /// Sealed receiver → sender on the cursor channel; nothing while it is down
+    public func sendInputEvent(_ event: InputEvent) {
+        queue.async { [weak self] in
+            guard let self = self, let channel = self.cursorChannel, self.cursorSealer != nil,
+                  let sealed = self.cursorSealer?.seal(.inputEvent, InputWire.encode(event)) else { return }
+            channel.send(Message(type: .inputEvent, payload: sealed))
+        }
+    }
+
     private func cursor(_ m: Message) {
         guard !gated else { return }
         if m.type == .cursorPos, let pos = try? CursorWire.parsePos(m.payload) {
@@ -717,7 +753,8 @@ public final class ReceiverSession {
     /// First message with this session's token: becomes the cursor channel
     /// A handover proving the session secret: may take it over
     /// Anything else is refused as busy
-    public func offerChannel(_ c: Connection) {
+    /// `first`: read from `c` already, on this session's queue: `c` is started and the message is handled here as its first
+    public func offerChannel(_ c: Connection, first: Message? = nil) {
         c.onMessage = { [weak self, weak c] m in
             guard let self = self, let c = c else { return }
             if self.cursorChannel === c {
@@ -753,7 +790,11 @@ public final class ReceiverSession {
             guard let c = c else { return }
             self?.waitForFrameSlot(m, on: c)
         }
-        c.start(queue: queue)
+        if let first = first {
+            c.onMessage?(first)
+        } else {
+            c.start(queue: queue)
+        }
         // Closes a connection with no token or proof in time
         queue.asyncAfter(deadline: .now() + 3) { [weak self, weak c] in
             guard let self = self, let c = c, self.cursorChannel !== c, self.takeover !== c, self.connection !== c else { return }

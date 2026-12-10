@@ -151,7 +151,7 @@ final class InputInjectorTests: XCTestCase {
         XCTAssertEqual(reasons, [.edge, .menu], "pushed out, then the menu; the sender's own release is not this side's")
     }
 
-    func testTheHotkeyPutsThePointerWhereTheSendersWasOnThePicture() {
+    func testTheHotkeyLeavesThisMacsPointerWhereItWas() {
         var warps: [CGPoint] = []
         let (i, _, _) = injector(allowed: true)
         i.warp = { warps.append($0) }
@@ -159,9 +159,7 @@ final class InputInjectorTests: XCTestCase {
         i.control(.mode(2, side: .right))
         i.control(.enter(y: nil, reason: .hotkey, modifiers: 0))
         i.control(.position(x: 0.5, y: 0.5))
-        XCTAssertEqual(warps, [CGPoint(x: 500, y: 300)])
-        i.control(.position(x: 0, y: 0))
-        XCTAssertEqual(warps.count, 1, "once")
+        XCTAssertTrue(warps.isEmpty, "the sender's place on the picture is not copied")
         // By the edge, a position is not wanted
         i.control(.release)
         i.control(.enter(y: 0.5, reason: .edge, modifiers: 0))

@@ -69,7 +69,7 @@ final class StreamWindow {
         let fullScreen: Bool
         private let windowed: Bool
 
-        /// `windowed`: the development flag; the window presentation opens the same way
+        /// `windowed`: `--windowed` forces the window presentation, which opens the same way
         init(presentation: ReceiverSettings.Presentation, windowed: Bool) {
             let windowed = windowed || presentation == .window
             self.windowed = windowed
@@ -175,16 +175,35 @@ final class StreamWindow {
         return NSCursor(image: image, hotSpot: NSPoint(x: 8, y: 8))
     }()
 
-    private static let windowFrameKey = "streamWindowFrame"
+    /// Prefer the sender's lasting id; fall back to the lane slot (first slot keeps the pre-lane key)
+    static func windowFrameKey(slot: Int, owner: String? = nil) -> String {
+        if let owner = owner, !owner.isEmpty { return "streamWindowFrame.id.\(owner)" }
+        return slot == 0 ? "streamWindowFrame" : "streamWindowFrame.\(slot)"
+    }
+
+    /// Lasting sender identity (`Hello.senderID`); window place follows the sender, not the lane slot
+    var frameOwner: String? {
+        didSet {
+            guard frameOwner != oldValue else { return }
+            // A new owner: put the open window on that sender's saved rect if we have one
+            guard savesFrame, let window = window, !window.styleMask.contains(.fullScreen),
+                  let restored = StreamWindow.restoredFrame(saved: savedWindowFrame, on: window.screen?.frame ?? window.frame) else { return }
+            window.setFrame(window.frameRect(forContentRect: restored), display: true)
+        }
+    }
 
     /// The window presentation's last content rect, to reopen where it was left
-    static var savedWindowFrame: NSRect? {
+    private var savedWindowFrame: NSRect? {
         get {
-            guard let text = UserDefaults.standard.string(forKey: windowFrameKey) else { return nil }
+            let key = StreamWindow.windowFrameKey(slot: slot, owner: frameOwner)
+            guard let text = UserDefaults.standard.string(forKey: key) else { return nil }
             let rect = NSRectFromString(text)
             return rect.width > 0 && rect.height > 0 ? rect : nil
         }
-        set { UserDefaults.standard.set(newValue.map(NSStringFromRect), forKey: windowFrameKey) }
+        set {
+            UserDefaults.standard.set(newValue.map(NSStringFromRect),
+                                      forKey: StreamWindow.windowFrameKey(slot: slot, owner: frameOwner))
+        }
     }
 
     /// `saved` where it still lies on `screen`: its centre on it, and no larger than it
@@ -221,6 +240,13 @@ final class StreamWindow {
             applyPointer()
         }
     }
+    /// Input was routed to this window's sender: no pointer of this Mac's over it, ring included
+    var pointerHidden = false {
+        didSet {
+            guard pointerHidden != oldValue else { return }
+            applyPointer()
+        }
+    }
     var onSettingsRequest: (() -> Void)?
     var hudContent: (() -> HUDContent?)?
     var hudCorner = ReceiverSettings.HUDCorner.topRight
@@ -229,6 +255,10 @@ final class StreamWindow {
     var onHUDChange: ((ReceiverSettings.HUDCorner, Bool) -> Void)?
     /// Main queue: HUD toggled here or by the sender
     var onHUDToggle: ((Bool) -> Void)?
+    /// Main queue: this stream window became key
+    var onKey: (() -> Void)?
+    /// Whether `other` is this stream's window
+    func isWindow(_ other: NSWindow?) -> Bool { other != nil && other === window }
     /// Main queue: set as a sender asks
     var hudShown: Bool {
         get { !hud.isHidden }
@@ -328,17 +358,22 @@ final class StreamWindow {
     /// Waiting for screen frames after a mode switch
     private var opening = false
 
-    /// Whether this session's window is an ordinary one: the development flag or the window presentation
+    /// Whether this session's window is an ordinary one: `--windowed` or the window presentation
     /// Set as a session opens; the window keeps it until it closes
     private var windowed: Bool
-    private let developmentWindow: Bool
+    /// `--windowed`: the window presentation whatever the setting
+    private let forcedWindow: Bool
     /// The window presentation remembers where it was left
     private var savesFrame = false
 
-    /// `windowed` opens a normal resizable window (development on one Mac)
-    init(renderer: StreamRenderer, windowed: Bool) {
+    /// Which lane's window this is: where it opens and which saved rect it keeps
+    private let slot: Int
+
+    /// `windowed` opens a normal resizable window, as the window presentation does
+    init(renderer: StreamRenderer, windowed: Bool, slot: Int = 0) {
+        self.slot = slot
         self.windowed = windowed
-        developmentWindow = windowed
+        forcedWindow = windowed
         self.renderer = renderer
         wave = TileWave(renderer: renderer)
         view.layer = root
@@ -426,7 +461,7 @@ final class StreamWindow {
             return
         }
         closeNow()
-        windowed = developmentWindow || presentation == .window
+        windowed = forcedWindow || presentation == .window
         // A new session keeps the switched mode
         restoreMode?.cancel()
         restoreMode = nil
@@ -472,9 +507,13 @@ final class StreamWindow {
         covering = !windowed && !style.fullScreen
         let target = display.flatMap { id in NSScreen.screens.first { $0.displayID == id } } ?? NSScreen.main
         let screen = target?.frame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
-        savesFrame = windowed && !developmentWindow
-        let frame = savesFrame ? StreamWindow.restoredFrame(saved: StreamWindow.savedWindowFrame, on: screen) : nil
-        let window = makeWindow(style, frame: frame ?? style.initialFrame(in: screen), on: target)
+        // `--windowed` and the window presentation both remember place (by sender id when known)
+        savesFrame = windowed
+        let frame = savesFrame ? StreamWindow.restoredFrame(saved: savedWindowFrame, on: screen) : nil
+        // No saved rect yet: later lanes open stepped so they do not hide each other
+        let step = CGFloat(slot) * 48
+        let firstFrame = style.initialFrame(in: screen).offsetBy(dx: step, dy: -step)
+        let window = makeWindow(style, frame: frame ?? firstFrame, on: target)
         // Covering tile wave: the desktop until the tiles arrive
         let reveals = covering && shownEffect == .tiles
         seeThrough(reveals)
@@ -802,7 +841,7 @@ final class StreamWindow {
         }
         container.frame = NSRect(origin: .zero, size: frame.size)
         view.frame = container.bounds
-        // The ring tells this Mac's pointer from the sender's; only the development window shows the system's
+        // The ring tells this Mac's pointer from the sender's, in every presentation
         view.pointer = pointerChoice
         window.contentView = container
         window.invalidateCursorRects(for: view)
@@ -821,6 +860,7 @@ final class StreamWindow {
             },
             // Key once active: the ring applies, hidden till moved
             center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
+                self?.onKey?()
                 guard self?.windowed == false else { return }
                 NSCursor.setHiddenUntilMouseMoves(true)
             },
@@ -848,7 +888,7 @@ final class StreamWindow {
     private func rememberFrame(of window: NSWindow?) {
         guard savesFrame, let window = window, window === self.window, window.isVisible,
               !window.styleMask.contains(.fullScreen) else { return }
-        StreamWindow.savedWindowFrame = window.contentRect(forFrameRect: window.frame)
+        savedWindowFrame = window.contentRect(forFrameRect: window.frame)
     }
 
     private func reportShown() {
@@ -856,7 +896,9 @@ final class StreamWindow {
     }
 
     private var pointerChoice: NSCursor? {
-        developmentWindow ? nil : (pointerRing ? StreamWindow.localPointer : StreamWindow.hiddenPointer)
+        // A window keeps the system's pointer when there is no ring: the mouse is live over it, to click and move it
+        if pointerHidden { return StreamWindow.hiddenPointer }
+        return pointerRing ? StreamWindow.localPointer : (windowed ? nil : StreamWindow.hiddenPointer)
     }
 
     private func applyPointer() {
