@@ -76,6 +76,8 @@ public sealed class AppSettings
     /// <summary>The hotkey's HID usage and modifier bits; 0 usage = the default, Alt+Z.</summary>
     public int InputHotkeyUsage { get; set; }
     public int InputHotkeyModifiers { get; set; }
+    /// <summary>Mac <c>remoteInput</c>: play keyboard and mouse the receiver routes here (Hello.remoteInput).</summary>
+    public bool RemoteInput { get; set; }
 
     private static string Dir => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AfterscreenSender");
@@ -84,13 +86,18 @@ public sealed class AppSettings
 
     public static AppSettings Load()
     {
+        AppSettings settings;
         try
         {
-            if (File.Exists(FilePath))
-                return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new AppSettings();
+            settings = File.Exists(FilePath)
+                ? JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new AppSettings()
+                : new AppSettings();
         }
-        catch { /* corrupt file: start fresh */ }
-        return new AppSettings();
+        catch { /* corrupt file: start fresh */ settings = new AppSettings(); }
+        // Dev: AFTERSCREEN_REMOTE_INPUT=1 forces on (Mac SenderSettings init)
+        if (Environment.GetEnvironmentVariable("AFTERSCREEN_REMOTE_INPUT") == "1")
+            settings.RemoteInput = true;
+        return settings;
     }
 
     public void Save()

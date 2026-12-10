@@ -679,7 +679,17 @@ public sealed class AppModel
         session.SetInputSourceKeys(Settings.InputHangulKey, Settings.InputCapsKey);
         session.SetInputFlags(InputFlags);
         session.SetInputFullScreenEdge(Settings.InputFullScreenEdge, InputFullScreenSide);
+        session.SetAcceptRemoteInput(Settings.RemoteInput);
         session.SetInput(InputMode, InputHotkey, InputSide);
+    }
+
+    /// <summary>Mac remoteInput: play keyboard and mouse the receiver routes here. Off at once; on from the next connection.</summary>
+    public void SetRemoteInput(bool on)
+    {
+        Settings.RemoteInput = on;
+        Settings.Save();
+        _session?.SetAcceptRemoteInput(on);
+        Changed?.Invoke();
     }
 
     /// <summary>The picture is off and only the keyboard and mouse stay shared (Mac "Share input only").</summary>
@@ -910,6 +920,8 @@ public sealed class AppModel
     private async Task RunSessions(ReceiverEntry r, CancellationToken ct)
     {
         string? message = null;
+        // Mac onEnd: Bye.pause -> auto.userDisconnected(); do not ScheduleAutoRetry.
+        var pauseAuto = false;
         try
         {
             // Session-scoped VDD: attach before picking the capture output (gated by SessionLifetimeEnabled).
@@ -1041,6 +1053,8 @@ public sealed class AppModel
                     continue;
                 }
                 var last = session.Snapshot;
+                // Bye without relink: do not auto-reconnect (Mac pause, and any clean receiver Bye).
+                if (last.PausedByReceiver || (last.GotBye && !last.WantRelink)) pauseAuto = true;
                 message = EndMessage(last);
                 if (!last.WantRelink) break;
                 await Task.Delay(400, ct).ConfigureAwait(false);
@@ -1068,6 +1082,12 @@ public sealed class AppModel
                 var disp = System.Windows.Application.Current?.Dispatcher;
                 if (disp is not null) _ = disp.BeginInvoke(new Action(() => Connect(again)));
                 else Connect(again);
+            }
+            else if (pauseAuto)
+            {
+                // Mac: a stop on the receiver counts as Disconnect here (cleared when it leaves Bonjour).
+                _autoPaused = true;
+                _autoRetry?.Cancel();
             }
             else if (!_autoPaused) ScheduleAutoRetry();
         }

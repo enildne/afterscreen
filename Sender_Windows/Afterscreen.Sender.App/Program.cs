@@ -22,6 +22,24 @@ public static class AppMain
         if (!first)
             return 0;
 
+        // WinExe has no console; attach one for the smoke switches that already Console.WriteLine,
+        // and tee the same lines to app-run.log so a non-interactive run can check Hello / input.
+        var smoke = Array.IndexOf(args, "--connect") >= 0 || Array.IndexOf(args, "--test") >= 0
+            || Array.IndexOf(args, "--vdd-smoke") >= 0;
+        if (smoke)
+        {
+            AllocConsole();
+            try
+            {
+                Directory.CreateDirectory(AppSettings.StoreDir);
+                var runLog = Path.Combine(AppSettings.StoreDir, "app-run.log");
+                var writer = new StreamWriter(runLog, append: false) { AutoFlush = true };
+                Console.SetOut(writer);
+                Console.SetError(writer);
+            }
+            catch { /* smoke still runs without a log file */ }
+        }
+
         var log = Path.Combine(AppSettings.StoreDir, "app-crash.txt");
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Crash(log, e.ExceptionObject?.ToString());
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -100,6 +118,9 @@ public static class AppMain
         }
         catch { /* nothing more to do */ }
     }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern bool AllocConsole();
 }
 
 /// <summary>Notification-area icon: the app mark, a green dot while streaming, "fps · throughput" as its tooltip.</summary>

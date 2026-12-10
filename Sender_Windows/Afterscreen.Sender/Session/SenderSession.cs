@@ -29,6 +29,10 @@ public sealed class SenderSnapshot
     public bool InputOnly { get; set; }
     /// <summary>Receiver Bye.relink — Program should open a fresh session.</summary>
     public bool WantRelink { get; set; }
+    /// <summary>Receiver Bye.pause — Mac <c>pausedByReceiver</c>: treat as Disconnect for auto-connect.</summary>
+    public bool PausedByReceiver { get; set; }
+    /// <summary>A Bye message ended the session (vs an unexpected drop).</summary>
+    public bool GotBye { get; set; }
     /// <summary>Latest once-a-second stats (also sent to the receiver); null before streaming.</summary>
     public SenderStats? Stats { get; set; }
     /// <summary>Wrong pairing codes so far in this session (the UI shakes the code boxes on a change).</summary>
@@ -288,6 +292,10 @@ public sealed partial class SenderSession : IDisposable
             case MessageType.Bye:
             {
                 var bye = JsonWire.Decode<Bye>(msg.Payload);
+                // Mac SenderSession.bye: pause → pausedByReceiver; relink → askedBack (WantRelink)
+                Snapshot.GotBye = true;
+                if (bye.Pause)
+                    Snapshot.PausedByReceiver = true;
                 if (bye.Relink)
                     Snapshot.WantRelink = true;
                 End(bye.Reason);

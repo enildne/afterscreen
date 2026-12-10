@@ -22,9 +22,16 @@ public sealed partial class SenderSession
 
     /// <summary>
     /// Hello <c>remoteInput</c>: this PC plays keyboard and mouse forwarded by the receiver (default off).
-    /// Set before <see cref="RunAsync"/> so the Hello advertises it.
+    /// Set before <see cref="RunAsync"/> so the Hello advertises it. Off at once; on from the next connection.
     /// </summary>
     public bool AcceptRemoteInput { get; set; }
+
+    /// <summary>Mac <c>setAcceptsRemoteInput</c>: off lifts now; on waits for the next Hello.</summary>
+    public void SetAcceptRemoteInput(bool on)
+    {
+        AcceptRemoteInput = on;
+        if (_input is { } input) input.AcceptRemoteInput = on;
+    }
 
     /// <summary>Keyboard and mouse sharing, and why it may not run.</summary>
     public InputStatus InputStatus { get; private set; } = InputStatus.Off;
