@@ -73,6 +73,9 @@ final class RemoteInputPlayer {
     /// A Mac plays the receiver's scroll signs as they are: it has already applied its own reversal, as for itself
     static func vertical(_ dy: Int32) -> Int32 { dy }
 
+    /// The receiver is there, though nothing moved: keys held stay held
+    func heard() { lastHeard = ProcessInfo.processInfo.systemUptime }
+
     func play(_ event: InputEvent) {
         lastHeard = ProcessInfo.processInfo.systemUptime
         switch event {
