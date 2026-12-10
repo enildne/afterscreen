@@ -167,6 +167,7 @@ public final class SenderSettings: ObservableObject {
         static let inputSide = "inputSide"
         static let inputFullScreenEdge = "inputFullScreenEdge"
         static let inputNotice = "inputNotice"
+        static let remoteInput = "remoteInput"
         static let inputRaiseStream = "inputRaiseStream"
         static let inputFullScreenSide = "inputFullScreenSide"
         static let inputHotkeyUsage = "inputHotkeyUsage"
@@ -259,6 +260,11 @@ public final class SenderSettings: ObservableObject {
         didSet { defaults.set(inputNotice, forKey: Key.inputNotice) }
     }
     /// The receiver's stream comes to the front whenever input leaves the receiver
+    /// The receiver may play its keyboard and mouse on this Mac, when it routes input here
+    /// Off by default; `AFTERSCREEN_REMOTE_INPUT=1` turns it on for a run
+    @Published public var remoteInput: Bool {
+        didSet { defaults.set(remoteInput, forKey: Key.remoteInput) }
+    }
     @Published public var inputRaiseStream: Bool {
         didSet { defaults.set(inputRaiseStream, forKey: Key.inputRaiseStream) }
     }
@@ -346,6 +352,7 @@ public final class SenderSettings: ObservableObject {
         inputSide = (defaults.object(forKey: Key.inputSide) as? Int).flatMap { UInt8(exactly: $0) }.flatMap(InputSide.init(rawValue:)) ?? .right
         inputFullScreenEdge = defaults.bool(forKey: Key.inputFullScreenEdge)
         inputNotice = defaults.bool(forKey: Key.inputNotice)
+        remoteInput = defaults.bool(forKey: Key.remoteInput) || ProcessInfo.processInfo.environment["AFTERSCREEN_REMOTE_INPUT"] == "1"
         inputRaiseStream = defaults.bool(forKey: Key.inputRaiseStream)
         inputFullScreenSide = ((defaults.object(forKey: Key.inputFullScreenSide) as? Int).flatMap { UInt8(exactly: $0) }.flatMap(InputSide.init(rawValue:)) ?? .right).leftOrRight
         if let usage = (defaults.object(forKey: Key.inputHotkeyUsage) as? Int).flatMap({ UInt16(exactly: $0) }), usage != 0,
