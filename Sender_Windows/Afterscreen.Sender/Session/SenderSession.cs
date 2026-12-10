@@ -155,7 +155,10 @@ public sealed partial class SenderSession : IDisposable
             Paired = pairedHint,
             Repair = repair ? true : null,
             ReadsOptions = true,
+            RemoteInput = AcceptRemoteInput ? true : null,
         };
+        if (Environment.GetEnvironmentVariable("AFTERSCREEN_INPUT_VERBOSE") == "1")
+            Console.WriteLine($"[hello] paired={hello.Paired?.ToString() ?? "-"} repair={hello.Repair?.ToString() ?? "-"} senderID={(string.IsNullOrEmpty(hello.SenderID) ? "-" : hello.SenderID[..Math.Min(8, hello.SenderID.Length)] + "...")} remoteInput={hello.RemoteInput?.ToString() ?? "-"}");
         _conn.Send(JsonWire.Message(MessageType.Hello, hello));
 
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);

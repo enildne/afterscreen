@@ -277,6 +277,12 @@ static async Task<int> RunStream(string[] args)
         // Dev: AFTERSCREEN_REPAIR=1 asks the receiver to pair with a code again (a receiver plays input only for a paired sender or a cable)
         if (Environment.GetEnvironmentVariable("AFTERSCREEN_REPAIR") == "1" && peerDeviceId is { Length: > 0 })
             SenderSession.Disown(peerDeviceId);
+        // Dev: AFTERSCREEN_REMOTE_INPUT=1 advertises Hello.remoteInput and plays Receiver→Sender inputEvent on this PC
+        if (Environment.GetEnvironmentVariable("AFTERSCREEN_REMOTE_INPUT") == "1")
+            session.AcceptRemoteInput = true;
+        // Dev: AFTERSCREEN_INPUT_REVERSE_WHEEL=1|0 flips (or not) the vertical wheel sent to the receiver, as the app's setting does
+        if (Environment.GetEnvironmentVariable("AFTERSCREEN_INPUT_REVERSE_WHEEL") is { } wheel && wheel is "1" or "0")
+            session.SetInputScroll(wheel == "1", false);
         // Dev: AFTERSCREEN_INPUT=hotkeyOnly|hotkey|edge shares this PC's keyboard and mouse with the receiver;
         // AFTERSCREEN_INPUT_SIDE=right|left|top|bottom is the edge for edge mode
         var inputMode = Environment.GetEnvironmentVariable("AFTERSCREEN_INPUT")?.ToLowerInvariant() switch

@@ -204,4 +204,81 @@ public class InputSessionTests
         session.Update(InputSharingMode.Off, InputHotkey.Standard, InputSide.Right, 0);
         Assert.False(capture.IsRunning);
     }
+
+    private sealed class FakeRemote : IRemoteInputPlaying
+    {
+        public List<InputEvent> Played { get; } = new();
+        public int LiftCount { get; private set; }
+        public void Play(InputEvent e) => Played.Add(e);
+        public void LiftAll() => LiftCount++;
+    }
+
+    [Fact]
+    public async Task ReceiverToSenderEventsArePlayedWhenRemoteInputIsOn()
+    {
+        using var fake = new FakeReceiver { OpenAdmission = true, OffersInput = true };
+        fake.Start();
+        var (main, welcome) = await Admit(fake);
+        using var _ = main;
+
+        var hello = SenderSession.ChannelHelloFor(welcome, new MemoryPairingStore(), welcome.ChannelToken, out var key);
+        var capture = new FakeCapture();
+        var remote = new FakeRemote();
+        using var session = new InputSession(InputSharingMode.Hotkey, InputHotkey.Standard, InputSide.Right, 0,
+            receiverPlays: true, () => null, capture, remote)
+        {
+            AcceptRemoteInput = true,
+        };
+        using var channel = OpenChannel(fake, hello, session.Receive);
+        session.Key = key;
+        session.Link = channel;
+        session.Start();
+        Assert.True(await WaitFor(() => capture.IsRunning));
+
+        var sealer = new InputAuth.Sealer(key!, InputAuth.Direction.ReceiverToSender);
+        var move = new InputEvent.Move(3, -2);
+        var keyDown = new InputEvent.Key(0x04, true, 0, false);
+        session.Receive(new Message(MessageType.InputEvent, 0, sealer.Seal(MessageType.InputEvent, InputWire.Encode(move))!));
+        session.Receive(new Message(MessageType.InputEvent, 0, sealer.Seal(MessageType.InputEvent, InputWire.Encode(keyDown))!));
+        Assert.Equal(new InputEvent[] { move, keyDown }, remote.Played.ToArray());
+        // Loop prevention: local hooks stop while remote playback is active
+        Assert.False(capture.IsRunning);
+
+        session.Receive(new Message(MessageType.InputControl, 0,
+            sealer.Seal(MessageType.InputControl, InputWire.Encode(new InputControl.Leave(null, InputControl.Reason.Menu)))!));
+        Assert.Equal(1, remote.LiftCount);
+        Assert.True(await WaitFor(() => capture.IsRunning), "hooks resume after leave");
+    }
+
+    [Fact]
+    public async Task ReceiverToSenderReleaseLiftsAndDirectionOneEventIsIgnoredWhenRemoteInputIsOff()
+    {
+        using var fake = new FakeReceiver { OpenAdmission = true, OffersInput = true };
+        fake.Start();
+        var (main, welcome) = await Admit(fake);
+        using var _ = main;
+
+        var hello = SenderSession.ChannelHelloFor(welcome, new MemoryPairingStore(), welcome.ChannelToken, out var key);
+        var remote = new FakeRemote();
+        using var session = new InputSession(InputSharingMode.Off, InputHotkey.Standard, InputSide.Right, 0,
+            receiverPlays: true, () => null, new FakeCapture(), remote);
+        // AcceptRemoteInput stays false
+        using var channel = OpenChannel(fake, hello, session.Receive);
+        session.Key = key;
+        session.Link = channel;
+        session.Start();
+
+        var sealer = new InputAuth.Sealer(key!, InputAuth.Direction.ReceiverToSender);
+        session.Receive(new Message(MessageType.InputEvent, 0,
+            sealer.Seal(MessageType.InputEvent, InputWire.Encode(new InputEvent.Move(1, 1)))!));
+        Assert.Empty(remote.Played);
+
+        session.AcceptRemoteInput = true;
+        session.Receive(new Message(MessageType.InputEvent, 0,
+            sealer.Seal(MessageType.InputEvent, InputWire.Encode(new InputEvent.Button(0, true, 1)))!));
+        Assert.Single(remote.Played);
+        session.Receive(new Message(MessageType.InputControl, 0,
+            sealer.Seal(MessageType.InputControl, InputWire.Encode(new InputControl.Release()))!));
+        Assert.Equal(1, remote.LiftCount);
+    }
 }
