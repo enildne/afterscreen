@@ -172,7 +172,29 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
     /// Hub: lane clicked as the remote input target (`nil` until a remoteInput window is clicked)
     private var hubTargetIndex: Int?
     /// Forward the active source's events to that peer instead of playing on this Mac
-    private var hubForwarding = false { didSet { updatePointer() } }
+    private var hubForwarding = false {
+        didSet {
+            updatePointer()
+            guard hubForwarding != oldValue else { return }
+            if hubForwarding {
+                // The target lets go of what it holds after a few quiet seconds: tell it the source is still there
+                let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.keepHubTargetAlive() }
+                RunLoop.main.add(t, forMode: .common)
+                hubKeepalive = t
+            } else {
+                hubKeepalive?.invalidate()
+                hubKeepalive = nil
+                hubTargetIndex = nil
+            }
+        }
+    }
+    private var hubKeepalive: Timer?
+
+    private func keepHubTargetAlive() {
+        guard hubForwarding, let source = activeLanes.first(where: { $0.input.active }),
+              let target = hubTarget(excluding: source) else { return }
+        target.session?.sendInput(.keepalive)
+    }
     private let pointer = PointerHider()
     /// Input left this Mac for a sender (click, hotkey, edge): this Mac's pointer is hidden until its own mouse moves
     private var pointerAway = false { didSet { if pointerAway != oldValue { updatePointer() } } }
@@ -504,7 +526,8 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
             if let id = hello?.senderID, let own = active.first(where: { $0.senderID == id }) { return .existing(own) }
             // Full-screen streams share no screen; an older sender names no one: the session here decides, as before
             let manyAtOnce = settings.presentation == .window || windowed
-            guard manyAtOnce, hello?.senderID != nil || active.count != 1 else { return .existing(active[0]) }
+            // (The sessions may all have ended since the connection came in: then this one is a new session)
+            if !(manyAtOnce && (hello?.senderID != nil || active.count != 1)), let only = active.first { return .existing(only) }
             guard let lane = lanes.first(where: { $0.session == nil }) ?? makeLane() else {
                 return refuse(L10n.t("Receiver is busy with another sender", "수신기가 다른 송신기를 받는 중입니다"))
             }
@@ -608,6 +631,8 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
                 }
                 return
             }
+            // Only the sender holding input here is forwarded; any other lane's events are dropped, not played elsewhere
+            if self.hubForwarding, !lane.input.active { return }
             if self.hubForwarding, let target = self.hubTarget(excluding: lane), let dest = target.session {
                 // Windows SendInput needs the opposite vertical for the same gesture. A Mac target gets what this Mac
                 // would play: the receiver's own wheel and trackpad reversal, so both show the same direction
@@ -640,14 +665,21 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
                 return
             }
             if case .enter = control { self.touchRecent(lane) }
+            let wasSource = lane.input.active
+            let wasTarget = self.hubForwarding && self.hubTarget(excluding: self.activeLanes.first(where: { $0.input.active }) ?? lane) === lane
             lane.input.control(control)
-            if case .release = control {
+            var ends = false
+            if case .release = control { ends = true }
+            if case .mode(let mode, side: _, flags: _) = control, mode == 0 { ends = true }
+            guard ends else { return }
+            if wasSource {
+                // The source gave input up: what the target holds is let go
                 self.endHubForwarding(from: lane)
                 self.hubForwarding = false
-            }
-            if case .mode(let mode, side: _, flags: _) = control, mode == 0 {
-                self.endHubForwarding(from: lane)
-                self.hubForwarding = false
+            } else if wasTarget {
+                // The target stopped playing input: let go what it holds, the source plays on this Mac again
+                lane.session?.sendInput(.leave(y: nil, reason: .menu))
+                self.clearHubTarget(notifySource: true)
             }
         }
         session.onLanguage = { [weak self] language in
