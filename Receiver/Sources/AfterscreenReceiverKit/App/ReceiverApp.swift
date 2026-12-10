@@ -93,7 +93,8 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
         // Over the window input was routed to, this Mac's pointer is gone: the sender's own shows there
         // Over every window while input is on another sender: the pointer would sit over the source's window
         let routedHere = hubForwarding || pointerAway
-        lane.screen.pointerRing = lane.input.mode == 0 || lane.input.active
+        // The ring marks this Mac's pointer over every stream, whether or not that sender shares input
+        lane.screen.pointerRing = true
         lane.screen.pointerHidden = routedHere
         showStatus(link: statusLink)
     }
