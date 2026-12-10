@@ -69,6 +69,8 @@ pub struct InputRouter {
     refused_ticks: u32,
     // Input came back by the edge: the push that brought it must not send it out again at once
     edge_armed: bool,
+    // The receiver routes this sender's input onto another sender (`InputControl::Hub`): the hotkey cycles on
+    hub_away: bool,
 }
 
 impl Default for InputRouter {
@@ -108,6 +110,7 @@ impl InputRouter {
             ticks_since_enter: 0,
             refused_ticks: 0,
             edge_armed: true,
+            hub_away: false,
         }
     }
 
@@ -325,6 +328,12 @@ impl InputRouter {
                 // The hotkey brings input back, in either mode: a way out that needs nothing from the receiver
                 if down && !auto_repeat && self.hotkey.matches(usage, modifiers) {
                     self.withheld_keys.insert(usage);
+                    if self.hub_away {
+                        // Input is on another sender: nothing comes back here. What was sent over is lifted, the
+                        // receiver stays the route, and it moves input on
+                        self.cycle_on();
+                        return Verdict::Swallow;
+                    }
                     self.return_to_local(true, None);
                     self.position_wait = Self::POSITION_WAIT_TICKS;
                     return Verdict::Swallow;
@@ -345,6 +354,10 @@ impl InputRouter {
                 self.send_event(InputEvent::Key { usage, down, modifiers: shown, auto_repeat });
             }
             InputEvent::Button { which, down, .. } => {
+                // Lifted over there already (a cycle), the user still held it: its up goes nowhere
+                if !down && self.withheld_buttons.remove(&which) {
+                    return Verdict::Swallow;
+                }
                 if !down && !self.held_buttons.contains(&which) {
                     self.local_buttons.remove(&which);
                     return Verdict::Pass;
@@ -368,9 +381,9 @@ impl InputRouter {
 
     /// A control from the receiver.
     pub fn receive(&mut self, control: InputControl) {
-        // After a hotkey or click return: where the receiver's pointer was, on the stream; the pointer goes there
+        // Where the receiver's pointer was on the stream (hotkey/click return, or hub route to this PC); warp while Local.
         if let InputControl::Position { x, y } = control {
-            if self.place != Place::Local || self.position_wait == 0 {
+            if self.place != Place::Local {
                 return;
             }
             let Some(area) = self.stream_area else { return };
@@ -386,6 +399,10 @@ impl InputRouter {
         }
         match control {
             InputControl::Keepalive => self.silent_ticks = 0,
+            InputControl::Hub { away } => {
+                self.hub_away = away != 0;
+                self.silent_ticks = 0;
+            }
             InputControl::Leave { y, why } => {
                 // Sent back at once: the receiver refuses; the edge rests a while
                 if why == Reason::Timeout && self.ticks_since_enter <= 1 {
@@ -403,6 +420,24 @@ impl InputRouter {
             }
             _ => {}
         }
+    }
+
+    /// The hotkey while the receiver routes input on: lift what was sent, send Cycle, stay with the receiver.
+    fn cycle_on(&mut self) {
+        self.hub_away = false;
+        let shown = self.last_modifiers & !self.hidden_modifiers;
+        let keys: Vec<u16> = self.held_keys.iter().copied().collect();
+        for usage in keys {
+            self.send_event(InputEvent::Key { usage, down: false, modifiers: shown, auto_repeat: false });
+        }
+        let buttons: Vec<u8> = self.held_buttons.iter().copied().collect();
+        for which in buttons {
+            self.send_event(InputEvent::Button { which, down: false, click_count: 1 });
+        }
+        // Still held down by the user: their ups go nowhere
+        self.withheld_keys.extend(self.held_keys.drain());
+        self.withheld_buttons.extend(self.held_buttons.drain());
+        self.send_control(InputControl::Cycle);
     }
 
     /// Once a second while the receiver holds input: it ends it after three of silence. It answers each; a receiver
@@ -428,6 +463,7 @@ impl InputRouter {
 
     fn enter(&mut self, y: Option<f32>, why: Reason) {
         self.place = Place::Remote;
+        self.hub_away = false;
         self.silent_ticks = 0;
         self.ticks_since_enter = 0;
         self.held_keys.clear();
@@ -444,6 +480,7 @@ impl InputRouter {
             return;
         }
         self.place = Place::Local;
+        self.hub_away = false;
         let keys: Vec<u16> = self.held_keys.drain().collect();
         self.withheld_keys.extend(keys);
         let buttons: Vec<u8> = self.held_buttons.drain().collect();
@@ -1003,9 +1040,9 @@ mod tests {
         r.receive(InputControl::Leave { y: None, why: Reason::Click });
         r.receive(InputControl::Position { x: 0.5, y: 0.25 });
         assert_eq!(warps(&r.take_output()), vec![p(600.0, 200.0)]);
-        // Once: a second one, or one with no click return before it, is ignored
+        // Hub / another position while Local: warp again (no position_wait gate)
         r.receive(InputControl::Position { x: 0.0, y: 0.0 });
-        assert!(warps(&r.take_output()).is_empty());
+        assert_eq!(warps(&r.take_output()), vec![p(100.0, 50.0)]);
     }
 
     #[test]
@@ -1025,7 +1062,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hotkey_return_also_takes_the_pointer_to_where_it_was_and_a_late_position_is_ignored() {
+    fn a_hotkey_return_warps_to_position_and_ignores_position_while_remote() {
         let mut r = router(InputSharingMode::Hotkey);
         r.set_stream_area(Some(Rect::new(0.0, 0.0, 1000.0, 600.0)));
         r.handle(key(0x1D, true, OPTION), origin());
@@ -1035,19 +1072,18 @@ mod tests {
         r.take_output();
         r.receive(InputControl::Position { x: 0.5, y: 0.5 });
         assert_eq!(warps(&r.take_output()), vec![p(500.0, 300.0)]);
-        // No return before it, or too late: ignored
+        // Still Local: another position warps (hub route), even after the wait ticks
+        r.tick();
+        r.tick();
+        r.tick();
         r.receive(InputControl::Position { x: 0.1, y: 0.1 });
-        assert!(warps(&r.take_output()).is_empty());
+        assert_eq!(warps(&r.take_output()), vec![p(100.0, 60.0)]);
         r.handle(key(0x1D, false, 0), origin());
         r.handle(key(0x1D, true, OPTION), origin());
         assert_eq!(r.place(), Place::Remote);
-        r.receive(InputControl::Leave { y: None, why: Reason::Click });
-        r.tick();
-        r.tick();
-        r.tick();
         r.take_output();
         r.receive(InputControl::Position { x: 0.5, y: 0.5 });
-        assert!(warps(&r.take_output()).is_empty(), "too late");
+        assert!(warps(&r.take_output()).is_empty(), "not Local");
     }
 
     #[test]
@@ -1107,5 +1143,91 @@ mod tests {
         let places: Vec<Place> =
             r.take_output().into_iter().filter_map(|o| if let Output::Place(p) = o { Some(p) } else { None }).collect();
         assert_eq!(places, vec![Place::Remote, Place::Local]);
+    }
+
+    #[test]
+    fn hotkey_without_a_hub_still_returns_with_release() {
+        let mut r = router(InputSharingMode::Hotkey);
+        r.handle(key(0x1D, true, OPTION), origin());
+        r.handle(key(0x1D, false, OPTION), origin());
+        r.take_output();
+        assert_eq!(r.handle(key(0x1D, true, OPTION), origin()), Verdict::Swallow);
+        assert_eq!(r.place(), Place::Local);
+        assert_eq!(controls(&r.take_output()), vec![InputControl::Release]);
+    }
+
+    #[test]
+    fn hotkey_while_the_receiver_routes_on_lifts_what_was_sent_sends_cycle_and_stays_remote() {
+        let mut r = router(InputSharingMode::Hotkey);
+        r.handle(key(0x1D, true, OPTION), origin());
+        r.handle(key(0x04, true, 0), origin());
+        r.handle(button(0, true), origin());
+        r.receive(InputControl::Hub { away: 1 });
+        r.take_output();
+        r.handle(key(0x1D, false, OPTION), origin());
+        assert_eq!(r.handle(key(0x1D, true, OPTION), origin()), Verdict::Swallow);
+        assert_eq!(r.place(), Place::Remote);
+        let out = r.take_output();
+        assert_eq!(controls(&out), vec![InputControl::Cycle]);
+        let sent = events(&out);
+        assert!(sent.contains(&InputEvent::Key { usage: 0x04, down: false, modifiers: 0, auto_repeat: false }));
+        assert!(sent.contains(&InputEvent::Button { which: 0, down: false, click_count: 1 }));
+        // Their ups, still to come from the user, go nowhere
+        r.take_output();
+        assert_eq!(r.handle(key(0x04, false, 0), origin()), Verdict::Swallow);
+        assert_eq!(r.handle(button(0, false), origin()), Verdict::Swallow);
+        assert!(events(&r.take_output()).is_empty());
+    }
+
+    #[test]
+    fn cycle_clears_the_hub_so_the_next_hotkey_returns() {
+        let mut r = router(InputSharingMode::Hotkey);
+        r.handle(key(0x1D, true, OPTION), origin());
+        r.receive(InputControl::Hub { away: 1 });
+        r.handle(key(0x1D, false, OPTION), origin());
+        r.handle(key(0x1D, true, OPTION), origin()); // cycles on
+        r.handle(key(0x1D, false, OPTION), origin());
+        r.take_output();
+        r.handle(key(0x1D, true, OPTION), origin());
+        assert_eq!(r.place(), Place::Local);
+        assert_eq!(controls(&r.take_output()), vec![InputControl::Release]);
+    }
+
+    #[test]
+    fn hub_zero_means_it_plays_on_the_receiver_again() {
+        let mut r = router(InputSharingMode::Hotkey);
+        r.handle(key(0x1D, true, OPTION), origin());
+        r.receive(InputControl::Hub { away: 1 });
+        r.receive(InputControl::Hub { away: 0 });
+        r.take_output();
+        r.handle(key(0x1D, false, OPTION), origin());
+        r.handle(key(0x1D, true, OPTION), origin());
+        assert_eq!(controls(&r.take_output()), vec![InputControl::Release]);
+    }
+
+    #[test]
+    fn entering_or_leaving_clears_the_hub() {
+        let mut r = router(InputSharingMode::Hotkey);
+        r.handle(key(0x1D, true, OPTION), origin());
+        r.receive(InputControl::Hub { away: 1 });
+        r.receive(InputControl::Leave { y: None, why: Reason::Click });
+        assert_eq!(r.place(), Place::Local);
+        r.handle(key(0x1D, false, OPTION), origin());
+        r.handle(key(0x1D, true, OPTION), origin());
+        r.handle(key(0x1D, false, OPTION), origin());
+        r.take_output();
+        r.handle(key(0x1D, true, OPTION), origin());
+        assert_eq!(controls(&r.take_output()), vec![InputControl::Release]);
+    }
+
+    #[test]
+    fn a_hub_while_input_is_here_is_ignored() {
+        let mut r = router(InputSharingMode::Hotkey);
+        r.receive(InputControl::Hub { away: 1 });
+        r.handle(key(0x1D, true, OPTION), origin());
+        r.handle(key(0x1D, false, OPTION), origin());
+        r.take_output();
+        r.handle(key(0x1D, true, OPTION), origin());
+        assert_eq!(controls(&r.take_output()), vec![InputControl::Release]);
     }
 }
