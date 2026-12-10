@@ -361,7 +361,8 @@ public sealed class InputRouter
         // Where the receiver's pointer was on the stream (hotkey/click return, or hub route to this PC); warp while Local.
         if (control is InputControl.Position p)
         {
-            if (Where != Place.Local) return;
+            // Only while sharing is on and the receiver is connected: a stray Position must not move a pointer nobody shares
+            if (Where != Place.Local || Mode == InputSharingMode.Off || !Available) return;
             if (StreamArea?.Invoke() is not { } area || area.Width <= 0 || area.Height <= 0) return;
             _positionWait = 0;
             Warp?.Invoke(new PointF(area.Left + p.X * area.Width, area.Top + p.Y * area.Height));

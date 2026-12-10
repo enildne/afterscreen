@@ -475,6 +475,26 @@ public class InputRouterTests
     }
 
     [Fact]
+    public void PositionAndKeepaliveWhileLocalAreIgnoredWhenNotSharing()
+    {
+        var r = Router(InputSharingMode.Hotkey);
+        r.StreamArea = () => new RectangleF(0, 0, 1000, 600);
+        // Keepalive while Local: no effect, no controls sent
+        r.Receive(new InputControl.Keepalive());
+        Assert.Empty(_controls);
+        r.Available = false;
+        r.Receive(new InputControl.Position(0.5f, 0.5f));
+        Assert.Empty(_warps);
+        r.Available = true;
+        r.Receive(new InputControl.Position(0.5f, 0.5f));
+        Assert.Single(_warps);
+        r.Mode = InputSharingMode.Off;
+        _warps.Clear();
+        r.Receive(new InputControl.Position(0.5f, 0.5f));
+        Assert.Empty(_warps);
+    }
+
+    [Fact]
     public void TheHotkeySendsTheStreamedPositionOfThePointer()
     {
         var r = Router(InputSharingMode.Hotkey);
