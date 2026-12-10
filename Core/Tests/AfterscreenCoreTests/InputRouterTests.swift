@@ -401,6 +401,20 @@ final class InputRouterTests: XCTestCase {
         XCTAssertEqual(warps, [CGPoint(x: 600, y: 200), CGPoint(x: 100, y: 50)])
     }
 
+    func testAPositionMovesNothingWhileSharingIsOffOrNoReceiverIsConnected() {
+        let r = router(.hotkey)
+        r.streamArea = { CGRect(x: 100, y: 50, width: 1000, height: 600) }
+        r.mode = .off
+        r.receive(.position(x: 0.5, y: 0.5))
+        r.mode = .hotkey
+        r.available = false
+        r.receive(.position(x: 0.5, y: 0.5))
+        XCTAssertEqual(warps, [])
+        r.available = true
+        r.receive(.position(x: 0.5, y: 0.5))
+        XCTAssertEqual(warps, [CGPoint(x: 600, y: 350)])
+    }
+
     func testTheHotkeySendsTheStreamedPositionOfThePointer() {
         let r = router(.hotkey)
         r.streamArea = { CGRect(x: 100, y: 50, width: 1000, height: 600) }

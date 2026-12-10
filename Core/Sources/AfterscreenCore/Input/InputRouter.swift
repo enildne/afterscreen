@@ -298,7 +298,8 @@ public final class InputRouter {
     public func receive(_ control: InputControl) {
         // Receiver places this pointer on the streamed display (return-from-receiver, or hub click on that stream)
         if case let .position(x, y) = control {
-            guard place == .local, let area = streamArea?(), area.width > 0, area.height > 0 else { return }
+            // Only while sharing is on and the receiver is connected: a position is never a way to move the pointer otherwise
+            guard place == .local, mode != .off, available, let area = streamArea?(), area.width > 0, area.height > 0 else { return }
             positionWait = 0
             warp?(CGPoint(x: area.minX + CGFloat(x) * area.width, y: area.minY + CGFloat(y) * area.height))
             return
