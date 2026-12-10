@@ -20,6 +20,11 @@ public final class ReceiverScreen: StreamDisplay {
         get { window.pointerRing }
         set { window.pointerRing = newValue }
     }
+    /// Main queue: no pointer of this Mac's over the stream, ring included
+    public var pointerHidden: Bool {
+        get { window.pointerHidden }
+        set { window.pointerHidden = newValue }
+    }
     /// Main queue: a click on the stream window
     public var onWindowClick: (() -> Void)? {
         didSet { window.onWindowClick = onWindowClick }
@@ -66,6 +71,25 @@ public final class ReceiverScreen: StreamDisplay {
     var onHUDToggle: ((Bool) -> Void)? {
         didSet { window.onHUDToggle = onHUDToggle }
     }
+    /// Main queue: this stream's window became key
+    var onKey: (() -> Void)? {
+        didSet { window.onKey = onKey }
+    }
+    /// Main queue: whether this lane's window is the app's key window
+    func isKeyWindow(_ window: NSWindow?) -> Bool { self.window.isWindow(window) }
+
+    /// First connection only: sound, volume, and panel brightness; others stay quiet
+    var audioFocus = true {
+        didSet {
+            guard audioFocus != oldValue else { return }
+            if audioFocus {
+                if let level = followed { output.follow(level) }
+            } else {
+                audio.stop()
+                output.restore()
+            }
+        }
+    }
 
     // Per-item autorelease: busy queue would retain payloads via Metal objects
     public let decodeQueue = DispatchQueue(label: "afterscreen.decode", qos: .userInteractive, autoreleaseFrequency: .workItem)
@@ -74,6 +98,8 @@ public final class ReceiverScreen: StreamDisplay {
     private let window: StreamWindow
     private let audio = AudioPlayer()
     private let output = OutputMirror()
+    /// Last sender volume, reapplied when this lane gains audio focus
+    private var followed: OutputLevel?
     /// Held while a stream shows; input arrives on the sender
     /// Without it the iMac idles into display sleep
     private var awake: NSObjectProtocol?
@@ -81,7 +107,8 @@ public final class ReceiverScreen: StreamDisplay {
     private var userActivity = IOPMAssertionID(0)
 
     /// `display`: the screen sessions show on
-    public init?(windowed: Bool = false, display: CGDirectDisplayID = CGMainDisplayID()) {
+    /// `slot`: the lane this screen belongs to; its window keeps its own place
+    public init?(windowed: Bool = false, display: CGDirectDisplayID = CGMainDisplayID(), slot: Int = 0) {
         guard let device = GPUChoice.device(for: display, streaming: false), let renderer = StreamRenderer(device: device) else { return nil }
         self.renderer = renderer
         // `kill -USR1 <pid>` saves the next drawn frame
@@ -91,7 +118,7 @@ public final class ReceiverScreen: StreamDisplay {
         snapshot.setEventHandler { [weak renderer] in renderer?.requestSnapshot() }
         snapshot.resume()
         snapshotSignal = snapshot
-        window = StreamWindow(renderer: renderer, windowed: windowed)
+        window = StreamWindow(renderer: renderer, windowed: windowed, slot: slot)
         window.onExitRequest = { [weak self] in self?.onExitRequest?() }
         window.onSettingsRequest = { [weak self] in self?.onSettingsRequest?() }
         window.onWaveRedraw = { [weak self] in self?.onRedrawNeeded?() }
@@ -159,6 +186,12 @@ public final class ReceiverScreen: StreamDisplay {
     public var presentation: ReceiverSettings.Presentation {
         get { window.presentation }
         set { window.presentation = newValue }
+    }
+
+    /// Sender id for remembering this stream's window place across reconnects
+    public var frameOwner: String? {
+        get { window.frameOwner }
+        set { window.frameOwner = newValue }
     }
 
     /// Main queue: applies from the next session
@@ -312,6 +345,7 @@ public final class ReceiverScreen: StreamDisplay {
     }
 
     public func playAudio(_ packet: AudioWire.Packet) {
+        guard audioFocus else { return }
         audio.play(packet)
     }
 
@@ -320,6 +354,8 @@ public final class ReceiverScreen: StreamDisplay {
     public var audioUnderruns: Int { audio.underruns }
 
     public func followOutput(_ level: OutputLevel?) {
+        followed = level
+        guard audioFocus else { return }
         guard level != nil else { return restoreOutput() }
         output.follow(level)
     }
@@ -356,6 +392,7 @@ public final class ReceiverScreen: StreamDisplay {
     }
 
     public func setBrightness(_ light: PanelLight) {
+        guard audioFocus else { return }
         let id = display
         guard let nits = light.nits, let peak = panelPeakNits else { return PanelBrightness.set(light.level, display: id) }
         PanelBrightness.set(nits: nits, peak: peak, display: id)

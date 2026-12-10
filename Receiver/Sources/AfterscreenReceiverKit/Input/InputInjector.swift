@@ -168,8 +168,7 @@ final class InputInjector {
             guard allowed() else { return sendControl?(.leave(y: nil, reason: .timeout)) ?? () }
             activate(y: y)
         case .release:
-            // The hotkey: where the pointer is, for the sender to put its own there
-            if active { sendPosition(position) }
+            // The hotkey: the sender's pointer stays where it was; only a click puts it under the click
             deactivate()
         case .keepalive:
             lastHeard = ProcessInfo.processInfo.systemUptime
@@ -179,14 +178,10 @@ final class InputInjector {
             self.side = side
             self.flags = flags
             requested = m
-        case let .position(x, y):
-            // The hotkey brought input: the pointer goes where the sender's was, on the picture
-            guard active, awaitingPosition, let area = streamArea?(), area.width > 0, area.height > 0 else { return }
+        case .position:
+            // The hotkey brought input: this Mac's pointer stays where it was; the sender's place on the picture is not copied
             awaitingPosition = false
-            let p = InputGeometry.clamp(CGPoint(x: area.minX + CGFloat(x) * area.width, y: area.minY + CGFloat(y) * area.height), to: screens())
-            position = p
-            warp(p)
-        case .leave:
+        case .leave, .cycle, .hub:
             break
         }
     }
@@ -255,6 +250,9 @@ final class InputInjector {
         timer = nil
         onActive?(false)
     }
+
+    /// Hub cycle: stop playing locally without giving input back to the sender
+    func liftHeld() { liftAll() }
 
     /// Session over: the sender's mode is forgotten with it
     func reset() {
