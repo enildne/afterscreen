@@ -8,7 +8,8 @@ use std::sync::Mutex;
 
 use afterscreen_protocol::framing::MessageType;
 use afterscreen_protocol::input::{
-    decode_control, encode_control, encode_event, option_flags, InputEvent, InputSide,
+    decode_control, decode_event, encode_control, encode_event, option_flags, InputControl, InputEvent,
+    InputSide,
 };
 use afterscreen_protocol::input_auth::{channel_key, Direction, Opener, Sealer};
 
@@ -56,6 +57,15 @@ pub trait InputPlatform: Send + Sync {
     fn place(&self, place: Place);
 }
 
+/// Plays Receiver→Sender `inputEvent` on this PC (`Hello.remoteInput`). Called under the session's lock: never block.
+pub trait RemoteInputPlayer: Send {
+    fn play(&mut self, event: InputEvent);
+    /// Lift every key and button held (receiver left, ended, or went silent).
+    fn lift(&mut self);
+    /// Once a second: what was held for a quiet receiver is let go.
+    fn tick(&mut self) {}
+}
+
 /// What the router is asked to run.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct InputSettings {
@@ -82,6 +92,9 @@ struct Inner {
     receiver_plays: bool,
     capture_running: bool,
     status: InputStatus,
+    /// Hello advertised `remoteInput`: play Receiver→Sender events on this PC.
+    accepts_remote: bool,
+    player: Option<Box<dyn RemoteInputPlayer>>,
 }
 
 pub struct InputSession {
@@ -155,6 +168,8 @@ impl InputSession {
             receiver_plays,
             capture_running: false,
             status: InputStatus::Off,
+            accepts_remote: false,
+            player: None,
         };
         inner.router.set_flags(settings.flags | option_flags::POINTER);
         inner.router.set_hotkey(settings.hotkey);
@@ -163,6 +178,30 @@ impl InputSession {
         inner.router.set_mode(settings.mode);
         inner.drain();
         Self { inner: Mutex::new(inner) }
+    }
+
+    /// Hello `remoteInput`: play keyboard and mouse the receiver forwards (default off).
+    pub fn set_accepts_remote(&self, on: bool) {
+        let mut i = self.lock();
+        i.accepts_remote = on;
+        if !on {
+            if let Some(p) = i.player.as_mut() {
+                p.lift();
+            }
+        }
+    }
+
+    pub fn accepts_remote(&self) -> bool {
+        self.lock().accepts_remote
+    }
+
+    /// The platform's injector for Receiver→Sender playback; `None` leaves remote events unread.
+    pub fn set_remote_player(&self, player: Option<Box<dyn RemoteInputPlayer>>) {
+        let mut i = self.lock();
+        if let Some(old) = i.player.as_mut() {
+            old.lift();
+        }
+        i.player = player;
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -177,6 +216,11 @@ impl InputSession {
         // The old channel is gone: input comes back (nothing to tell it), and a new one is announced to from scratch
         i.sealer = None;
         i.opener = None;
+        if secret_and_nonce.is_none() {
+            if let Some(p) = i.player.as_mut() {
+                p.lift();
+            }
+        }
         i.update_available();
         i.drain();
         match secret_and_nonce {
@@ -242,14 +286,43 @@ impl InputSession {
         let Some(body) = opener.open(MessageType::InputControl, payload) else { return };
         let Ok(control) = decode_control(&body) else { return };
         i.sink.received(&control);
+        // The receiver moved the keyboard and mouse on, or ended it: what it held here is let go
+        if i.accepts_remote {
+            match control {
+                InputControl::Leave { .. } | InputControl::Release | InputControl::Enter { .. } => {
+                    if let Some(p) = i.player.as_mut() {
+                        p.lift();
+                    }
+                }
+                _ => {}
+            }
+        }
         i.router.receive(control);
         i.drain();
+    }
+
+    /// An `InputEvent` payload from the receiver (hub playback), as it came off the cursor channel (signed).
+    /// Only when this sender advertised `remoteInput` and its own input is here (one direction at a time).
+    pub fn receive_event(&self, payload: &[u8]) {
+        let mut i = self.lock();
+        if !i.accepts_remote || i.player.is_none() || i.router.place() != Place::Local {
+            return;
+        }
+        let Some(opener) = i.opener.as_mut() else { return };
+        let Some(body) = opener.open(MessageType::InputEvent, payload) else { return };
+        let Ok(event) = decode_event(&body) else { return };
+        if let Some(p) = i.player.as_mut() {
+            p.play(event);
+        }
     }
 
     /// Once a second.
     pub fn tick(&self) {
         let mut i = self.lock();
         i.router.tick();
+        if let Some(p) = i.player.as_mut() {
+            p.tick();
+        }
         i.drain();
     }
 
@@ -259,6 +332,9 @@ impl InputSession {
         let tell = i.sealer.is_some();
         i.router.return_to_local(tell, None);
         i.router.set_available(false);
+        if let Some(p) = i.player.as_mut() {
+            p.lift();
+        }
         i.drain();
     }
 
@@ -519,5 +595,61 @@ mod tests {
         let l = log.lock().unwrap();
         let mut o = receiver_opener();
         assert!(controls(&l, &mut o).contains(&InputControl::Position { x: 0.5, y: 0.5 }));
+    }
+
+    #[derive(Default)]
+    struct PlayLog {
+        played: Vec<InputEvent>,
+        lifts: u32,
+    }
+
+    struct Player(Arc<Mutex<PlayLog>>);
+
+    impl RemoteInputPlayer for Player {
+        fn play(&mut self, event: InputEvent) {
+            self.0.lock().unwrap().played.push(event);
+        }
+        fn lift(&mut self) {
+            self.0.lock().unwrap().lifts += 1;
+        }
+    }
+
+    #[test]
+    fn remote_events_play_only_when_accepted_and_local() {
+        let (s, _log) = make(InputSharingMode::Hotkey, true);
+        let plays = Arc::new(Mutex::new(PlayLog::default()));
+        s.set_remote_player(Some(Box::new(Player(plays.clone()))));
+        s.set_accepts_remote(true);
+        s.set_channel(Some((&SECRET, &NONCE)));
+        s.set_capture_running(true);
+        let mut r = receiver_sealer();
+        let mv = encode_event(&InputEvent::Move { dx: 2.0, dy: -1.0 });
+        let sealed = r.seal(MessageType::InputEvent, &mv).unwrap();
+        s.receive_event(&sealed);
+        assert_eq!(plays.lock().unwrap().played, vec![InputEvent::Move { dx: 2.0, dy: -1.0 }]);
+        // While this PC's input is on the receiver: one direction at a time
+        s.handle(hotkey_down(), Point::default());
+        assert_eq!(s.place(), Place::Remote);
+        plays.lock().unwrap().played.clear();
+        let sealed2 = r.seal(MessageType::InputEvent, &mv).unwrap();
+        s.receive_event(&sealed2);
+        assert!(plays.lock().unwrap().played.is_empty());
+        // Leave lifts what was injected
+        let leave = encode_control(&InputControl::Leave { y: None, why: Reason::Click });
+        s.receive(&r.seal(MessageType::InputControl, &leave).unwrap());
+        assert_eq!(plays.lock().unwrap().lifts, 1);
+    }
+
+    #[test]
+    fn remote_events_are_ignored_when_not_accepted() {
+        let (s, _log) = make(InputSharingMode::Hotkey, true);
+        let plays = Arc::new(Mutex::new(PlayLog::default()));
+        s.set_remote_player(Some(Box::new(Player(plays.clone()))));
+        s.set_channel(Some((&SECRET, &NONCE)));
+        s.set_capture_running(true);
+        let mut r = receiver_sealer();
+        let mv = encode_event(&InputEvent::Move { dx: 1.0, dy: 0.0 });
+        s.receive_event(&r.seal(MessageType::InputEvent, &mv).unwrap());
+        assert!(plays.lock().unwrap().played.is_empty());
     }
 }

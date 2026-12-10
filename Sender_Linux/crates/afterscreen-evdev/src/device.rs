@@ -30,6 +30,7 @@ const KEY_A: usize = 30;
 const BTN_LEFT: usize = 0x110;
 const KEY_MAX: u16 = 0x2ff;
 const DEVICE_NAME: &str = "Afterscreen passthrough";
+use crate::remote::REMOTE_DEVICE_NAME;
 
 // ioctl numbers (asm-generic): direction, size, type, number
 const fn ioc(dir: u32, ty: u8, nr: u32, size: usize) -> libc::c_ulong {
@@ -154,7 +155,7 @@ fn open_sources() -> Vec<Source> {
         let mut name = [0u8; 96];
         unsafe { libc::ioctl(fd, eviocgname(name.len()), name.as_mut_ptr()) };
         let name = String::from_utf8_lossy(&name).trim_end_matches('\0').to_string();
-        if name == DEVICE_NAME {
+        if name == DEVICE_NAME || name == REMOTE_DEVICE_NAME {
             continue;
         }
         if unsafe { libc::ioctl(fd, EVIOCGRAB, 1 as libc::c_int) } < 0 {

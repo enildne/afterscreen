@@ -58,11 +58,19 @@ pub struct ConnectOptions<'a> {
     pub link_hint_peer_id: Option<&'a str>,
     pub name: String,
     pub os_version: String,
+    /// Hello `remoteInput`: this PC plays keyboard and mouse forwarded by the receiver (default off).
+    pub remote_input: bool,
 }
 
 impl<'a> ConnectOptions<'a> {
     pub fn new(addr: SocketAddr) -> Self {
-        Self { addr, link_hint_peer_id: None, name: hostname(), os_version: os_description() }
+        Self {
+            addr,
+            link_hint_peer_id: None,
+            name: hostname(),
+            os_version: os_description(),
+            remote_input: false,
+        }
     }
 }
 
@@ -126,6 +134,7 @@ pub fn connect(
         paired: Some(paired_hint),
         repair: None,
         reads_options: Some(true),
+        remote_input: if opts.remote_input { Some(true) } else { None },
     };
     conn.send(&Frame::new(MessageType::Hello, encode_json(&hello)));
 

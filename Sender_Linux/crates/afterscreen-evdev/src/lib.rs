@@ -14,7 +14,11 @@ pub mod translate;
 #[cfg(target_os = "linux")]
 mod device;
 #[cfg(target_os = "linux")]
+mod remote;
+#[cfg(target_os = "linux")]
 pub use device::{start, Capture};
+#[cfg(target_os = "linux")]
+pub use remote::RemoteInputInjector;
 
 use afterscreen_input::{InputPlatform, Place, Point};
 

@@ -15,7 +15,9 @@ use afterscreen_protocol::tile_frame::{self, TileGeometry};
 use afterscreen_protocol::wire;
 use afterscreen_tiles::{Compression, Frame as Picture, Policy, TileEncoder};
 use afterscreen_vaapi::{Device as VaDevice, DmaBufDesc, EncoderConfig, HevcEncoder};
-use afterscreen_input::{InputPlatform, InputSession, InputSettings, InputSink, InputStatus, Place, Point};
+use afterscreen_input::{
+    InputPlatform, InputSession, InputSettings, InputSink, InputStatus, Place, Point, RemoteInputPlayer,
+};
 use afterscreen_protocol::handover;
 use afterscreen_protocol::input_auth::ChannelHello;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -77,6 +79,10 @@ pub enum PathChoice { #[default] Auto, Tile, Hybrid }
 /// Starts the capture of this PC's keyboard and mouse for a session; dropping what it returns stops it.
 pub type CaptureStarter = Arc<dyn Fn(Arc<InputSession>) -> Result<Box<dyn std::any::Any + Send>, String> + Send + Sync>;
 
+/// Builds a platform injector for Receiver→Sender playback (`Hello.remoteInput`).
+pub type RemotePlayerStarter =
+    Arc<dyn Fn() -> Result<Box<dyn RemoteInputPlayer>, String> + Send + Sync>;
+
 /// Keyboard and mouse sharing for the stream: what the router is asked to run, and the platform that does the rest.
 pub struct InputHook {
     pub settings: InputSettings,
@@ -85,6 +91,26 @@ pub struct InputHook {
     /// A file holding one line, `mode side hotkey` (see `InputSettings::from_line`), read twice a second: lets a
     /// front end change input sharing while streaming. When it holds a valid line it wins over `settings`.
     pub file: Option<std::path::PathBuf>,
+    /// Hello advertised `remoteInput`: play Receiver→Sender events when `remote` can build an injector.
+    pub accept_remote: bool,
+    pub remote: Option<RemotePlayerStarter>,
+}
+
+fn attach_remote_playback(session: &InputSession, hook: &InputHook, verbose: bool) {
+    if !hook.accept_remote {
+        return;
+    }
+    session.set_accepts_remote(true);
+    let Some(make) = &hook.remote else { return };
+    match make() {
+        Ok(player) => {
+            session.set_remote_player(Some(player));
+            if verbose {
+                println!("input sharing: remoteInput=true (plays Receiver→Sender inputEvent)");
+            }
+        }
+        Err(e) => eprintln!("input sharing: remote input injector unavailable: {e}"),
+    }
 }
 
 /// The session's sink: signed messages go out on the cursor channel only (never behind picture data).
@@ -188,6 +214,7 @@ pub fn input_only(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> R
     let session = Arc::new(InputSession::new(
         Box::new(ChannelSink { route: route.clone(), platform: hook.platform.clone(), verbose: true }),
         hook.settings, true));
+    attach_remote_playback(&session, hook, true);
 
     let peer = conn.peer_addr().map_err(|e| format!("peer address: {e}"))?;
     let (chan, mut chan_reader) = Connection::from_addr(peer, Duration::from_secs(3)).map_err(|e| format!("input channel: {e}"))?;
@@ -205,6 +232,7 @@ pub fn input_only(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> R
             let reason = loop {
                 match chan_reader.next() {
                     Ok(Some(f)) if f.kind == MessageType::InputControl => session.receive(&f.payload),
+                    Ok(Some(f)) if f.kind == MessageType::InputEvent => session.receive_event(&f.payload),
                     Ok(Some(f)) if f.kind == MessageType::Bye => {
                         break format!("receiver: {}", decode_json::<Bye>(&f.payload).unwrap_or_default().reason);
                     }
@@ -343,7 +371,9 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
     let input_secret: Option<Vec<u8>> = welcome.handover_token.as_deref().map(|t| handover::secret(pairing_key.as_deref(), t));
     let input_session: Option<Arc<InputSession>> = opts.input.as_ref().map(|h| {
         let sink = ChannelSink { route: input_route.clone(), platform: h.platform.clone(), verbose: opts.verbose };
-        Arc::new(InputSession::new(Box::new(sink), h.settings, welcome.plays_input()))
+        let session = Arc::new(InputSession::new(Box::new(sink), h.settings, welcome.plays_input()));
+        attach_remote_playback(&session, h, opts.verbose);
+        session
     });
     // The capture runs while sharing is on, and is started and stopped as the settings change
     let input_capture: Arc<Mutex<Option<Box<dyn std::any::Any + Send>>>> = Arc::new(Mutex::new(None));
@@ -425,6 +455,9 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
                                     match r.next() {
                                         Ok(Some(f)) if f.kind == MessageType::InputControl => {
                                             if let Some(s) = &reader_session { s.receive(&f.payload); }
+                                        }
+                                        Ok(Some(f)) if f.kind == MessageType::InputEvent => {
+                                            if let Some(s) = &reader_session { s.receive_event(&f.payload); }
                                         }
                                         Ok(Some(f)) if f.kind == MessageType::Bye => {
                                             println!("cursor channel: receiver sent Bye: {}", decode_json::<Bye>(&f.payload).unwrap_or_default().reason);
