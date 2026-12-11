@@ -1,10 +1,13 @@
-# Mac Core, Receiver and Sender (Swift): build and tests on every push.
+# Mac Core, Receiver and Sender (Swift): build and tests on every push. The two apps are built with
+# scripts/build_apps.sh (ad-hoc signed: no certificate here) on master, on a v* tag and by hand;
+# they go up as an artifact, and onto the release for a tag.
 name: Mac
 
 on:
   push:
     branches: ['**']
     paths: ['Core/**', 'Receiver/**', 'Sender/**', 'Bench/**', 'scripts/**', 'Localization/**', 'assets/**', '.github/workflows/mac.yml']
+    tags: ['v*']
   workflow_dispatch:
 
 concurrency:
@@ -12,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -28,3 +31,20 @@ jobs:
         run: swift test --package-path Receiver
       - name: Sender
         run: swift test --package-path Sender
+      - name: Apps
+        if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        run: |
+          AFTERSCREEN_SIGN_IDENTITY=- zsh scripts/build_apps.sh
+          mkdir -p dist
+          ditto -c -k --keepParent build/Afterscreen.app dist/Afterscreen-Sender-mac.zip
+          ditto -c -k --keepParent "build/Afterscreen Receiver.app" dist/Afterscreen-Receiver-mac.zip
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        with:
+          name: afterscreen-mac
+          path: dist/*.zip
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.zip
