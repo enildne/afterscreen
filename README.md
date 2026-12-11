@@ -25,6 +25,8 @@ This fork adds **Windows and Linux senders** and **keyboard and mouse sharing** 
 | **Linux Sender** | GNOME(Wayland) 화면 또는 가상 모니터를 보냅니다. Rust. PipeWire, VA-API HEVC, Vulkan BC7 타일. 브라우저 UI와 트레이 | [Sender_Linux/README.md](Sender_Linux/README.md) |
 | **키보드·마우스 공유** | 송신기의 키보드와 마우스로 Receiver Mac을 조작합니다. 단축키, 가장자리, 클릭으로 넘기고 돌아옵니다. Mac, Windows, Linux 송신기가 지원합니다(Linux는 가장자리 모드 없음) | [아래](#키보드마우스-공유), [프로토콜](docs/input-sharing-protocol.md) |
 | **입력만 공유** | 화면 스트림을 끄고 연결과 입력만 유지합니다 | [아래](#키보드마우스-공유) |
+| **여러 Sender 동시 수신** | Receiver 한 대가 Sender 여러 대를 창으로 나란히 받습니다. Sender마다 입력 공유를 따로 씁니다 | [아래](#여러-sender와-입력-허브), [기록](docs/multi-sender-receiver-plan.md) |
+| **입력 허브** | 한 Sender의 키보드·마우스를 Receiver를 거쳐 다른 Sender로 넘깁니다(Mac, Windows, Linux Sender가 받을 수 있음) | [아래](#여러-sender와-입력-허브), [기록](docs/multi-sender-input-hub.md) |
 | **Receiver 창** | 창 모양과 위치, 크기를 기억합니다 | |
 | **Intel QSV 튜닝** | 유선에서 필요한 만큼만 쓰는 품질 기반 비트레이트(Quality 100). 인코더 용량 측정 오류 수정 | [Sender_Windows/README.md](Sender_Windows/README.md) |
 
@@ -39,6 +41,8 @@ This fork adds **Windows and Linux senders** and **keyboard and mouse sharing** 
 | **Linux Sender** | Sends a GNOME (Wayland) screen or a virtual monitor. Rust, PipeWire, VA-API HEVC, Vulkan BC7 tiles, a browser UI and tray | [Sender_Linux/README.md](Sender_Linux/README.md) |
 | **Keyboard and mouse sharing** | The sender's keyboard and mouse drive the receiver Mac; input moves by hotkey, edge or click. Supported by the Mac, Windows and Linux senders (Linux has no edge mode) | [below](#키보드마우스-공유), [protocol](docs/input-sharing-protocol.md) |
 | **Input only** | Stops the picture and keeps the connection and input | [below](#키보드마우스-공유) |
+| **Several senders at once** | One receiver shows several senders side by side in windows; each sender has its own input sharing | [below](#여러-sender와-입력-허브), [notes](docs/multi-sender-receiver-plan.md) |
+| **Input hub** | One sender's keyboard and mouse reach another sender through the receiver (Mac, Windows and Linux senders can receive) | [below](#여러-sender와-입력-허브), [notes](docs/multi-sender-input-hub.md) |
 | **Receiver window** | Remembers the window's presentation, position and size | |
 | **Intel QSV tuning** | Quality-based rate control on wired links (quality 100), so only what is needed is sent; a fix to the encoder capacity benchmark | [Sender_Windows/README.md](Sender_Windows/README.md) |
 
@@ -57,10 +61,20 @@ All three senders (Mac, Windows, Linux) speak the same protocol (protocol 11) to
 - **Receiver 조건**: 설정에서 입력을 허용하고 손쉬운 사용 권한이 있어야 합니다. 입력은 **신뢰하는 송신기**에서만 재생합니다. 페어링한 송신기이거나 Thunderbolt/USB 케이블로 직결한 경우이고, 이더넷은 포함하지 않습니다.
 - **인증**: 모든 입력 메시지에 서명합니다(HMAC-SHA256). 같은 네트워크의 다른 기기가 키를 보낼 수 없습니다.
 - **Windows 송신기**: 한국어 자판의 Shift+Space·Ctrl+Space 처리, 한/영·Caps Lock으로 Mac 입력 소스 전환, 휠 방향 설정, 눌린 수정키를 PC에 보이지 않게 가리기 등 Windows 쪽 사정을 따로 처리합니다. 자세한 내용과 한계는 [Sender_Windows/README.md](Sender_Windows/README.md#키보드마우스-공유)에 있습니다.
-- **Linux 송신기**: evdev로 키보드와 마우스를 잡고 uinput으로 되돌려 줍니다. Wayland에서는 포인터 위치를 알 수 없어 가장자리 모드가 없고 단축키와 클릭만 씁니다. 마우스 스크롤 방향 반전, 눌린 수식키를 PC에 보이지 않게 가리기, 화면 캡처 없이 입력만 공유하는 `--input-only`를 지원합니다. 자세한 내용과 한계는 [Sender_Linux/README.md](Sender_Linux/README.md#키보드와-마우스-공유)에 있습니다.
+- **Linux 송신기**: evdev로 키보드와 마우스를 잡고 uinput으로 되돌려 줍니다. Wayland에서는 포인터 위치를 알 수 없어 가장자리 모드가 없고 단축키와 클릭만 씁니다. 마우스 스크롤 방향 반전(기본 켜짐, Windows와 같은 부호), 눌린 수식키를 PC에 보이지 않게 가리기, Receiver 입력 받기, 화면 캡처 없이 입력만 공유하는 `--input-only`를 지원합니다. 자세한 내용과 한계는 [Sender_Linux/README.md](Sender_Linux/README.md#키보드와-마우스-공유)에 있습니다.
 - **한계**: 입력만 공유 중에는 Receiver에 "입력이 …에 있습니다" 알림이 뜨지 않습니다(Receiver가 스트림 화면 위에만 그립니다). 클립보드는 공유하지 않습니다.
 
 다른 플랫폼의 송신기를 만들 때 따를 바이트 단위 규칙(메시지 형식, 서명, 키 매핑)은 [docs/input-sharing-protocol.md](docs/input-sharing-protocol.md)에 있습니다.
+
+## 여러 Sender와 입력 허브
+
+Receiver 한 대가 Sender 여러 대(Mac, Windows, Linux)를 동시에 받고, 한 Sender의 키보드·마우스를 다른 Sender로 넘길 수 있습니다. 설계 의도와 접근은 [docs/multi-sender-receiver-plan.md](docs/multi-sender-receiver-plan.md), [docs/multi-sender-input-hub.md](docs/multi-sender-input-hub.md)에 있습니다.
+
+- **동시 수신**: Sender마다 창이 하나씩 뜨고, 연결(레인)도 따로입니다. 입력 공유는 Sender마다 독립이라 어느 Sender의 핫키든 쓸 수 있습니다. 소리와 밝기는 메인 Sender를 따릅니다.
+- **입력 허브**: 소스 Sender에서 핫키(⌥Z / Alt+Z)로 입력을 iMac에 가져온 뒤, 다른 Sender의 스트림 창을 클릭하면 입력이 그 Sender로 넘어갑니다. 포인터는 클릭한 지점에서 시작합니다. 소스에서 핫키를 누르면 iMac으로 돌아오고, 한 번 더 누르면 마지막에 쓴 Sender로 갑니다. 입력이 iMac 밖에 있는 동안 iMac 포인터는 숨기고, 창 위에서는 지나가는 자리를 링으로 보여 줍니다.
+- **받는 쪽 조건**: 입력을 받는 Sender가 "Receiver의 키보드·마우스 받기"를 켜 두어야 합니다(기본 꺼짐). Mac은 팝오버, Windows는 설정 카드, Linux는 웹 화면과 트레이의 "입력 받기"나 `--remote-input on`입니다. 켜지 않은 Sender는 허브 대상이 되지 않습니다. 끄면 연결 중에도 곧바로 재생을 멈추지만, 켜는 것은 연결 때 Receiver에 알리는 값이라 다음 연결부터 적용됩니다(Mac, Windows, Linux 공통). 입력은 방향마다 따로 서명합니다.
+- **스크롤 방향**: 어느 Sender가 받아도 같은 방향이 되도록 Receiver가 대상 종류별로 맞춰 보냅니다. Linux Sender가 소스일 때도 Windows와 같은 부호를 기본으로 보냅니다.
+- **한계**: 입력 허브의 3대 이상 동시 5K 전송 대역과 Receiver 전체 화면(Space별 이동)은 확인하지 못했거나 만들지 않았습니다.
 
 <details>
 <summary>English</summary>
@@ -74,10 +88,20 @@ The sender's keyboard and mouse drive the receiver Mac, with no separate sharing
 - **Receiver conditions**: input allowed in its settings and Accessibility permission. It plays input only for a **trusted sender**: a paired one, or one on a Thunderbolt/USB cable (Ethernet does not count).
 - **Authentication**: every input message is signed (HMAC-SHA256), so another device on the network cannot send keys.
 - **Windows sender**: handles Korean layouts' Shift+Space and Ctrl+Space, switches the Mac's input source from the Hangul and Caps Lock keys, offers wheel direction settings, and hides modifier keys pressed while the Mac has input from the PC. Details and limits: [Sender_Windows/README.md](Sender_Windows/README.md#키보드마우스-공유).
-- **Linux sender**: grabs the keyboard and mouse through evdev and passes the rest back through uinput. A Wayland client cannot know the pointer's position, so there is no edge mode: hotkey and click only. It offers reversed scroll, hides modifier keys pressed while the Mac has input from the PC, and `--input-only` to share input with no screen capture. Details and limits: [Sender_Linux/README.md](Sender_Linux/README.md#키보드와-마우스-공유).
+- **Linux sender**: grabs the keyboard and mouse through evdev and passes the rest back through uinput. A Wayland client cannot know the pointer's position, so there is no edge mode: hotkey and click only. It offers reversed scroll (on by default, the same signs as the Windows sender), playing the receiver's input, hides modifier keys pressed while the Mac has input from the PC, and `--input-only` to share input with no screen capture. Details and limits: [Sender_Linux/README.md](Sender_Linux/README.md#키보드와-마우스-공유).
 - **Limits**: during input only, the receiver shows no "input is on …" notice (it draws only over the stream's picture). The clipboard is not shared.
 
 Byte-level rules for senders on other platforms (message format, signing, key map): [docs/input-sharing-protocol.md](docs/input-sharing-protocol.md).
+
+### Several senders and the input hub
+
+One receiver takes several senders (Mac, Windows, Linux) at once, and one sender's keyboard and mouse can be passed on to another. Intent and approach: [docs/multi-sender-receiver-plan.md](docs/multi-sender-receiver-plan.md), [docs/multi-sender-input-hub.md](docs/multi-sender-input-hub.md).
+
+- **Several at once**: each sender gets its own window and its own connection (lane). Input sharing is independent per sender, so any sender's hotkey works. Sound and brightness follow the main sender.
+- **Input hub**: bring input to the iMac with the source sender's hotkey (⌥Z / Alt+Z), then click another sender's stream window and the input moves to that sender, with the pointer starting where you clicked. The source's hotkey returns it to the iMac, and once more goes to the last sender used. While input is away from the iMac its pointer is hidden, and over a window a ring shows where it passes.
+- **Receiving side**: the sender that receives must have "accept the receiver's keyboard and mouse" on (off by default): the popover on Mac, the settings card on Windows, the web page and tray "Accept…" or `--remote-input on` on Linux. A sender without it is not a hub target. Turning it off stops playing at once, even mid-connection; turning it on is told to the receiver when connecting, so it applies from the next connection (the same on Mac, Windows and Linux). Input is signed separately in each direction.
+- **Scroll direction**: the receiver adjusts the signs by kind of target so every sender gives the same direction. A Linux sender as the source sends the same signs as Windows by default.
+- **Limits**: the bandwidth with three or more 5K senders at once was not measured, and a full-screen receiver (one Space per sender) is not built.
 
 </details>
 
