@@ -37,6 +37,8 @@ public final class ReceiverScreen: StreamDisplay {
     }
     /// Main queue: where the stream's picture is on screen, window or full screen; nil before it shows
     var pictureScreenRect: CGRect? { window.pictureScreenRect }
+    /// Main queue: the stream window is on the Space this Mac shows now
+    var isOnActiveSpace: Bool { window.isOnActiveSpace }
     /// Main queue: a notice on the stream, bottom centre for a few seconds
     func showNotice(_ title: String) { window.showNotice(title, detail: nil) }
     /// Main queue: the stream window comes to the front, over other windows

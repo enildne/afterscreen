@@ -1056,6 +1056,9 @@ final class StreamWindow {
         return CGRect(x: r.minX / scale, y: (h - r.maxY) / scale, width: r.width / scale, height: r.height / scale)
     }
 
+    /// The window is on the Space this Mac shows now (not one the user would have to switch to)
+    var isOnActiveSpace: Bool { window?.isOnActiveSpace ?? false }
+
     /// Where the picture is on screen, in Quartz coordinates (y down from the main screen's top)
     /// nil until the window shows one
     var pictureScreenRect: CGRect? {

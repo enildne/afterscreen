@@ -106,6 +106,10 @@ final class InputInjector {
     private var awaitingPosition = false
     /// Where the stream's picture is on screen; nil: no position to give
     var streamArea: (() -> CGRect?)?
+    /// Whether pushing out past the edge may give input back now. False while the stream is not what this Mac shows
+    /// (its window is on another Space): the sender's screen is not in front, so the pointer reaching the edge of
+    /// whatever is there is no sign of leaving it. nil: always
+    var edgeReturnAllowed: (() -> Bool)?
     /// This side gave input back, and why; after `onActive(false)`
     var onGiveBack: ((InputControl.Reason) -> Void)?
     /// The sender's edge for `mode` 1; input arrives at `side.arrival` here, and leaves by it
@@ -269,7 +273,7 @@ final class InputInjector {
         case let .move(dx, dy):
             guard dx.isFinite, dy.isFinite else { return }
             let all = screens()
-            if mode == 1, armed, let y = InputGeometry.exit(side.arrival, from: position, dx: CGFloat(dx), dy: CGFloat(dy), screens: all) {
+            if mode == 1, armed, edgeReturnAllowed?() ?? true, let y = InputGeometry.exit(side.arrival, from: position, dx: CGFloat(dx), dy: CGFloat(dy), screens: all) {
                 return giveBack(y: y, reason: .edge)
             }
             position = InputGeometry.clamp(CGPoint(x: position.x + CGFloat(dx), y: position.y + CGFloat(dy)), to: all)
