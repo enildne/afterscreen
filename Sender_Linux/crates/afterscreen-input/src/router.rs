@@ -383,7 +383,8 @@ impl InputRouter {
     pub fn receive(&mut self, control: InputControl) {
         // Where the receiver's pointer was on the stream (hotkey/click return, or hub route to this PC); warp while Local.
         if let InputControl::Position { x, y } = control {
-            if self.place != Place::Local {
+            // Only while sharing is on and a receiver is connected: a position is not a way to move the pointer otherwise
+            if self.place != Place::Local || !self.active() {
                 return;
             }
             let Some(area) = self.stream_area else { return };
@@ -1043,6 +1044,23 @@ mod tests {
         // Hub / another position while Local: warp again (no position_wait gate)
         r.receive(InputControl::Position { x: 0.0, y: 0.0 });
         assert_eq!(warps(&r.take_output()), vec![p(100.0, 50.0)]);
+    }
+
+    #[test]
+    fn a_position_moves_nothing_while_sharing_is_off_or_no_receiver_is_connected() {
+        let mut r = router(InputSharingMode::Hotkey);
+        r.set_stream_area(Some(Rect::new(100.0, 50.0, 1000.0, 600.0)));
+        r.set_mode(InputSharingMode::Off);
+        r.receive(InputControl::Position { x: 0.5, y: 0.5 });
+        r.set_mode(InputSharingMode::Hotkey);
+        r.set_available(false);
+        r.take_output();
+        r.receive(InputControl::Position { x: 0.5, y: 0.5 });
+        assert_eq!(warps(&r.take_output()), vec![]);
+        r.set_available(true);
+        r.take_output();
+        r.receive(InputControl::Position { x: 0.5, y: 0.5 });
+        assert_eq!(warps(&r.take_output()), vec![p(600.0, 350.0)]);
     }
 
     #[test]
