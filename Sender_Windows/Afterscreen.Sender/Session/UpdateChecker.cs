@@ -16,7 +16,7 @@ public sealed record AvailableUpdate(string Version, Uri Page, bool Windows, boo
 /// </summary>
 public sealed class UpdateChecker : IDisposable
 {
-    public const string Repository = "lakystars/afterscreen";
+    public const string Repository = "enildne/afterscreen";
 
     private static readonly HttpClient Http = CreateClient();
     private readonly object _gate = new();

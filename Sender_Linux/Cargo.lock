@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "afterscreen-capture"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "libc",
  "pipewire",
@@ -20,7 +20,7 @@ dependencies = [
 
 [[package]]
 name = "afterscreen-cli"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "afterscreen-capture",
  "afterscreen-discovery",
@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "afterscreen-discovery"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "afterscreen-protocol",
  "mdns-sd",
@@ -50,7 +50,7 @@ dependencies = [
 
 [[package]]
 name = "afterscreen-evdev"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "afterscreen-input",
  "afterscreen-protocol",
@@ -59,7 +59,7 @@ dependencies = [
 
 [[package]]
 name = "afterscreen-gpu"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "afterscreen-protocol",
  "afterscreen-tiles",
@@ -71,14 +71,14 @@ dependencies = [
 
 [[package]]
 name = "afterscreen-input"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "afterscreen-protocol",
 ]
 
 [[package]]
 name = "afterscreen-protocol"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "base64",
  "hkdf",
@@ -93,7 +93,7 @@ dependencies = [
 
 [[package]]
 name = "afterscreen-sender"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "afterscreen-capture",
  "afterscreen-gpu",
@@ -113,14 +113,14 @@ dependencies = [
 
 [[package]]
 name = "afterscreen-supervisor"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "afterscreen-tiles"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "afterscreen-protocol",
  "lz4_flex",
@@ -129,7 +129,7 @@ dependencies = [
 
 [[package]]
 name = "afterscreen-transport"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "afterscreen-protocol",
  "libc",
@@ -137,7 +137,7 @@ dependencies = [
 
 [[package]]
 name = "afterscreen-tray"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "afterscreen-supervisor",
  "ksni",
@@ -147,7 +147,7 @@ dependencies = [
 
 [[package]]
 name = "afterscreen-vaapi"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "bindgen 0.73.2",
  "libc",
@@ -156,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "afterscreen-web"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "afterscreen-discovery",
  "afterscreen-input",

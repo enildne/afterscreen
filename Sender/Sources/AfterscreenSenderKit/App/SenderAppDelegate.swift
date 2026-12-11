@@ -111,7 +111,8 @@ public final class SenderAppDelegate: NSObject, NSApplicationDelegate, NSPopover
     }
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
-        model.startUpdateChecks()
+        // The update check is switched off: this fork is used by its owner only
+        // model.startUpdateChecks()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         statusItem.button?.imagePosition = .imageLeading

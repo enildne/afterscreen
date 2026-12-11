@@ -71,7 +71,8 @@ public static class AppMain
         try
         {
             var model = new AppModel();
-            model.StartUpdateChecks();
+            // The update check is switched off: this fork is used by its owner only
+            // model.StartUpdateChecks();
             var popover = new MainWindow(model);
             using var tray = new TrayIcon(model, popover);
             // Dev switches (used to check the pages without clicking): --connect, --test, --settings, --show

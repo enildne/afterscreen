@@ -832,6 +832,11 @@ fn ui(args: &[String]) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(100));
     });
     web::spawn_discovery(app.clone(), stop.clone());
+    // The update check is switched off: this fork is used by its owner only. Its routine is in web::update
+    // (every 6 hours, `curl` to GitHub's latest release of enildne/afterscreen)
+    // web::update::spawn(stop.clone(), env!("CARGO_PKG_VERSION"), |tag| {
+    //     if let Some(a) = web::update::update(&tag, env!("CARGO_PKG_VERSION")) { println!("a newer version is out: {} ({})", a.version, a.page); }
+    // });
     println!("open {}", app.url());
     println!("(Ctrl-C ends it, and the stream with it)");
     web::serve(app, server, stop);

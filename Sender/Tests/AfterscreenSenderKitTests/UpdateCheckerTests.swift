@@ -10,7 +10,7 @@ final class UpdateCheckerTests: XCTestCase {
     }
 
     func testThePageIsThisRepositorysRelease() {
-        XCTAssertEqual(UpdateChecker.page(for: "v1.2.0")?.absoluteString, "https://github.com/lakystars/afterscreen/releases/tag/v1.2.0")
+        XCTAssertEqual(UpdateChecker.page(for: "v1.2.0")?.absoluteString, "https://github.com/enildne/afterscreen/releases/tag/v1.2.0")
     }
 
     func testUpdateNamesTheSidesItUpdates() {

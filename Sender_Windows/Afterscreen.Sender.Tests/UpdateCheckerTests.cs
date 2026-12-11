@@ -17,7 +17,7 @@ public class UpdateCheckerTests
     [Fact]
     public void ThePageIsThisRepositorysRelease()
     {
-        Assert.Equal("https://github.com/lakystars/afterscreen/releases/tag/v1.2.0",
+        Assert.Equal("https://github.com/enildne/afterscreen/releases/tag/v1.2.0",
             UpdateChecker.PageFor("v1.2.0")?.AbsoluteUri);
     }
 

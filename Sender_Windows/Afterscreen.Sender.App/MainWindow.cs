@@ -170,8 +170,9 @@ public sealed class MainWindow : Window
     private void BuildFooter(bool inSession)
     {
         _footer.Children.Add(new Border { Height = 1, Background = Theme.Line, Margin = new Thickness(0, 0, 0, 10) });
-        if (_m.AvailableUpdate is { } update)
-            _footer.Children.Add(UpdateRow(update));
+        // The update check is switched off: this fork is used by its owner only
+        // if (_m.AvailableUpdate is { } update)
+        //     _footer.Children.Add(UpdateRow(update));
         if (inSession && _m.LastMessage is { } msg)
             _footer.Children.Add(Note(msg));
         var row = new Grid();
@@ -197,28 +198,28 @@ public sealed class MainWindow : Window
         _footer.Children.Add(row);
     }
 
-    private UIElement UpdateRow(AvailableUpdate update)
-    {
-        var receiver = _m.ReceiverName;
-        var mac = _m.MachineName;
-        var text = update.Windows && update.Receiver
-            ? L10n.T($"Version {update.Version} is out for {mac} and {receiver}", $"버전 {update.Version}이 {mac}과 {receiver}용으로 나왔습니다")
-            : update.Receiver
-                ? L10n.T($"Version {update.Version} is out for {receiver}", $"버전 {update.Version}이 {receiver}용으로 나왔습니다")
-                : L10n.T($"Version {update.Version} is out", $"버전 {update.Version}이 나왔습니다");
-        var row = new Grid { Margin = new Thickness(0, 0, 0, 8) };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.Children.Add(Note(text));
-        var dl = Ui.Btn(L10n.T("Download", "다운로드"), () =>
-        {
-            try { Process.Start(new ProcessStartInfo(update.Page.AbsoluteUri) { UseShellExecute = true }); }
-            catch { /* ignore */ }
-        });
-        Grid.SetColumn(dl, 1);
-        row.Children.Add(dl);
-        return row;
-    }
+    //     private UIElement UpdateRow(AvailableUpdate update)
+    //     {
+    //         var receiver = _m.ReceiverName;
+    //         var mac = _m.MachineName;
+    //         var text = update.Windows && update.Receiver
+    //             ? L10n.T($"Version {update.Version} is out for {mac} and {receiver}", $"버전 {update.Version}이 {mac}과 {receiver}용으로 나왔습니다")
+    //             : update.Receiver
+    //                 ? L10n.T($"Version {update.Version} is out for {receiver}", $"버전 {update.Version}이 {receiver}용으로 나왔습니다")
+    //                 : L10n.T($"Version {update.Version} is out", $"버전 {update.Version}이 나왔습니다");
+    //         var row = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+    //         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+    //         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+    //         row.Children.Add(Note(text));
+    //         var dl = Ui.Btn(L10n.T("Download", "다운로드"), () =>
+    //         {
+    //             try { Process.Start(new ProcessStartInfo(update.Page.AbsoluteUri) { UseShellExecute = true }); }
+    //             catch { /* ignore */ }
+    //         });
+    //         Grid.SetColumn(dl, 1);
+    //         row.Children.Add(dl);
+    //         return row;
+    //     }
 
     private static FrameworkElement AlignLeft(FrameworkElement e)
     {
@@ -1150,10 +1151,11 @@ public sealed class MainWindow : Window
                 _m.Settings.Save();
             }, L10n.T("Off: the icon only", "끄면 아이콘만 보입니다")),
         }));
-        items.Add(Ui.Card(L10n.T("Updates", "업데이트"), new UIElement[]
-        {
-            Ui.SwitchRow(L10n.T("Check for new versions", "새 버전 확인"), _m.Settings.ChecksUpdates, _m.SetChecksUpdates),
-        }));
+        // The update check is switched off: this fork is used by its owner only
+        // items.Add(Ui.Card(L10n.T("Updates", "업데이트"), new UIElement[]
+        // {
+        //     Ui.SwitchRow(L10n.T("Check for new versions", "새 버전 확인"), _m.Settings.ChecksUpdates, _m.SetChecksUpdates),
+        // }));
 
         var lang = Ui.Combo(new[] { L10n.T("Automatic", "자동"), "English", "한국어" },
             _m.Settings.Language switch { "en" => 1, "ko" => 2, _ => 0 }, i =>

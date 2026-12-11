@@ -4,6 +4,7 @@
 //! local `Host` header, so another web page in the browser cannot drive it.
 
 pub mod settings;
+pub mod update;
 
 use afterscreen_discovery as disc;
 use afterscreen_supervisor::{status::State, Supervisor};

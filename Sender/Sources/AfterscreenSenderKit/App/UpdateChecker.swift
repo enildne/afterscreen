@@ -12,7 +12,7 @@ public struct AvailableUpdate: Equatable {
 /// GitHub's latest release, every 6 hours; no server of ours
 /// The request carries no identity; GitHub sees the IP
 final class UpdateChecker {
-    static let repository = "lakystars/afterscreen"
+    static let repository = "enildne/afterscreen"
     /// Main queue; the latest release's tag
     var onTag: ((String) -> Void)?
     private let session = URLSession(configuration: .ephemeral)
