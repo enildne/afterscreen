@@ -74,6 +74,15 @@ impl App {
     /// Where a running `run` reads the input sharing settings (next to the settings).
     fn input_file(&self) -> PathBuf { self.settings_path.with_file_name("input-follow") }
 
+    /// Where a running `run` reads whether to play the receiver's input (`on` or `off`).
+    fn remote_file(&self) -> PathBuf { self.settings_path.with_file_name("remote-input-follow") }
+
+    fn write_remote_file(&self, s: &Settings) {
+        let f = self.remote_file();
+        if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); }
+        let _ = std::fs::write(f, if s.remote_input { "on" } else { "off" });
+    }
+
     fn write_input_file(&self, s: &Settings) {
         let f = self.input_file();
         if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); }
@@ -127,6 +136,7 @@ impl App {
         self.write_brightness_file(settings.brightness);
         self.write_sound_file(settings.sound);
         self.write_input_file(&settings);
+        self.write_remote_file(&settings);
         // An address only if the receiver advertises it (the sender checks again).
         if let Some(a) = body.get("addr").and_then(|a| a.as_str()).filter(|a| !a.is_empty()) {
             match a.parse::<std::net::IpAddr>() {
@@ -135,7 +145,8 @@ impl App {
             }
         }
         cmd.args(settings.to_args()).arg("--brightness-file").arg(self.brightness_file())
-            .arg("--sound-file").arg(self.sound_file()).arg("--input-file").arg(self.input_file());
+            .arg("--sound-file").arg(self.sound_file()).arg("--input-file").arg(self.input_file())
+            .arg("--remote-input-file").arg(self.remote_file());
         match self.sup.start(cmd) { Ok(()) => json_resp(200, json!({ "ok": true })), Err(e) => err(409, &e) }
     }
 
@@ -143,8 +154,9 @@ impl App {
         let s: Settings = match serde_json::from_value(body.clone()) { Ok(s) => s, Err(e) => return err(400, &e.to_string()) };
         if let Err(e) = s.validate() { return err(400, &e); }
         if let Err(e) = s.save(&self.settings_path) { return err(500, &e); }
-        // Brightness, sound and input sharing reach a running stream at once; the other options at the next connect.
-        if self.sup.is_running() { self.write_brightness_file(s.brightness); self.write_sound_file(s.sound); self.write_input_file(&s); }
+        // Brightness, sound and input sharing reach a running stream at once; so does turning off playing the
+        // receiver's input (turning it on is told to the receiver in the hello, so it waits for the next connect).
+        if self.sup.is_running() { self.write_brightness_file(s.brightness); self.write_sound_file(s.sound); self.write_input_file(&s); self.write_remote_file(&s); }
         *self.settings.lock().unwrap() = s;
         json_resp(200, json!({ "ok": true }))
     }

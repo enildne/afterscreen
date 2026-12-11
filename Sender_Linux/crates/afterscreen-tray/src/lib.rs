@@ -76,6 +76,13 @@ fn with_input(settings: &Value, mode: &str) -> Value {
     s
 }
 
+/// The settings with one on/off choice set (everything else as it was).
+fn with_flag(settings: &Value, key: &str, on: bool) -> Value {
+    let mut s = settings.clone();
+    s[key] = Value::Bool(on);
+    s
+}
+
 fn parse_view(json: &str) -> Option<View> {
     let v: Value = serde_json::from_str(json).ok()?;
     Some(View {
@@ -110,6 +117,14 @@ impl Tray {
     /// Keyboard and mouse sharing, by the page's own settings call (a running stream follows it at once).
     fn set_input(&self, settings: &Value, mode: &str) {
         let body = with_input(settings, mode).to_string();
+        let (token, port) = (self.token.clone(), self.port);
+        std::thread::spawn(move || { http("POST", "/api/settings", &token, &body, port); });
+    }
+
+    /// One on/off choice of the page's settings (a running stream follows the scroll one at once, and stops playing the
+    /// receiver's input at once; turning that on is advertised when the next connection is made).
+    fn set_flag(&self, settings: &Value, key: &str, on: bool) {
+        let body = with_flag(settings, key, on).to_string();
         let (token, port) = (self.token.clone(), self.port);
         std::thread::spawn(move || { http("POST", "/api/settings", &token, &body, port); });
     }
@@ -158,14 +173,29 @@ impl ksni::Tray for Tray {
             if v.settings.is_object() {
                 let settings = v.settings.clone();
                 let hotkey = settings["input_hotkey"].as_str().unwrap_or("alt+z").to_string();
+                let (accept, reverse) = (settings["remote_input"].as_bool().unwrap_or(false), settings["input_reverse_scroll"].as_bool().unwrap_or(true));
+                let (for_choice, for_accept, for_reverse) = (settings.clone(), settings.clone(), settings.clone());
                 items.push(MenuItem::Separator);
                 items.push(SubMenu {
                     label: "Keyboard and mouse sharing".into(),
                     submenu: vec![
                         RadioGroup {
                             selected: input_index(&settings),
-                            select: Box::new(move |t: &mut Self, i: usize| t.set_input(&settings, INPUT_CHOICES[i.min(2)].0)),
+                            select: Box::new(move |t: &mut Self, i: usize| t.set_input(&for_choice, INPUT_CHOICES[i.min(2)].0)),
                             options: INPUT_CHOICES.iter().map(|(_, l)| RadioItem { label: (*l).into(), ..Default::default() }).collect(),
+                        }.into(),
+                        MenuItem::Separator,
+                        CheckmarkItem {
+                            label: "Reverse scroll direction".into(),
+                            checked: reverse,
+                            activate: Box::new(move |t: &mut Self| t.set_flag(&for_reverse, "input_reverse_scroll", !reverse)),
+                            ..Default::default()
+                        }.into(),
+                        CheckmarkItem {
+                            label: "Accept the receiver's keyboard and mouse (off at once, on from the next connection)".into(),
+                            checked: accept,
+                            activate: Box::new(move |t: &mut Self| t.set_flag(&for_accept, "remote_input", !accept)),
+                            ..Default::default()
                         }.into(),
                         MenuItem::Separator,
                         StandardItem { label: format!("Hotkey: {hotkey} (change it on the web page)"), enabled: false, ..Default::default() }.into(),
@@ -294,6 +324,15 @@ mod tests {
         assert_eq!((s["fps"].as_i64(), s["input_reverse_scroll"].as_bool(), s["input_hotkey"].as_str()), (Some(60), Some(true), Some("alt+z")));
         assert_eq!(input_index(&s), 0);
         assert_eq!(input_index(&Value::Null), 0);
+    }
+
+    #[test]
+    fn a_menu_check_changes_only_that_setting() {
+        let v = parse_view(r#"{"kind":"idle","label":"x","running":false,"receivers":[],"settings":{"fps":60,"input":"hotkey","input_reverse_scroll":true,"remote_input":false}}"#).unwrap();
+        let s = with_flag(&v.settings, "remote_input", true);
+        assert_eq!((s["remote_input"].as_bool(), s["input_reverse_scroll"].as_bool(), s["input"].as_str(), s["fps"].as_i64()), (Some(true), Some(true), Some("hotkey"), Some(60)));
+        let s = with_flag(&s, "input_reverse_scroll", false);
+        assert_eq!((s["remote_input"].as_bool(), s["input_reverse_scroll"].as_bool()), (Some(true), Some(false)));
     }
 
     #[test]

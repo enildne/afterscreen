@@ -236,6 +236,10 @@ impl RemoteInputPlayer for RemoteInputInjector {
         }
     }
 
+    fn heard(&mut self) {
+        self.last_heard = Instant::now();
+    }
+
     fn tick(&mut self) {
         if self.is_holding() && self.last_heard.elapsed().as_secs() > Self::SILENCE_SECS {
             self.lift();

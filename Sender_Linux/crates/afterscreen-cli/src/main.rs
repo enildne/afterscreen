@@ -26,7 +26,7 @@ const USAGE: &str = "usage:
   afterscreen discover [seconds]
   afterscreen pair <host> <port> [--code 123456] [--peer <receiver-id>]
   afterscreen probe <host> <port> [--peer <receiver-id>]
-  afterscreen stream <host> <port> [--peer <id>] [--connector eDP-1|virtual:2880x1620] [--fps 60] [--path auto|tile|hybrid] [--gpu on|off] [--record file] [--input hotkey|hotkey-only [--input-only] [--input-reverse-scroll on]] [--remote-input on] [--brightness on] [--brightness-file f] [--sound on] [--sound-file f] [--language korean|english|off] [--seconds N]   (Enter stops)
+  afterscreen stream <host> <port> [--peer <id>] [--connector eDP-1|virtual:2880x1620] [--fps 60] [--path auto|tile|hybrid] [--gpu on|off] [--record file] [--input hotkey|hotkey-only [--input-only] [--input-reverse-scroll on|off (default on)]] [--remote-input on] [--brightness on] [--brightness-file f] [--sound on] [--sound-file f] [--language korean|english|off] [--seconds N]   (Enter stops)
   afterscreen pairs
   afterscreen replay <recording> [--png-every N] [--out dir]   (composite a --record file like the receiver; checks the protocol rules)
   afterscreen run [--name receiver | --id receiver-id] [--addr ip] [--connector eDP-1|virtual:2880x1620] [--fps 60] [--path auto|tile|hybrid] [--gpu on|off] [--sound on] [--brightness on] [--language korean|english|off]
@@ -103,12 +103,13 @@ fn pairs() -> Result<(), String> {
     Ok(())
 }
 
-/// `--input off|hotkey|hotkey-only`, `--input-hotkey alt+z`, `--input-reverse-scroll on`: keyboard and mouse
+/// `--input off|hotkey|hotkey-only`, `--input-hotkey alt+z`, `--input-reverse-scroll on|off` (default on): keyboard and mouse
 /// sharing; `--input-file F` lets a front end change them while streaming (one line, `mode side hotkey [reverse]`).
 /// The edge mode needs the pointer's position, which a Wayland client is never given, so it is not offered here, and
 /// the side (which only an edge mode uses) is always `right`.
 /// `--remote-input on` (or `AFTERSCREEN_REMOTE_INPUT=1`) advertises Hello.remoteInput and plays
-/// Receiver→Sender inputEvent on this PC (alone, or with sharing).
+/// Receiver→Sender inputEvent on this PC (alone, or with sharing). `--remote-input-file F` (`on`/`off`) lets a front
+/// end stop it at once while streaming.
 fn remote_input_on(args: &[String]) -> bool {
     matches!(flag(args, "--remote-input").as_deref(), Some("on") | Some("1") | Some("true"))
         || std::env::var_os("AFTERSCREEN_REMOTE_INPUT").as_deref() == Some(std::ffi::OsStr::new("1"))
@@ -123,7 +124,8 @@ fn input_hook(args: &[String]) -> Result<Option<stream::InputHook>, String> {
         return Ok(None);
     }
     let mut settings = InputSettings::parse(mode.as_deref().unwrap_or("off"), "right", flag(args, "--input-hotkey").as_deref())?;
-    settings.reverse_scroll = matches!(flag(args, "--input-reverse-scroll").as_deref(), Some("on"));
+    // On unless asked otherwise: the Windows sender sends the same signs by default
+    settings.reverse_scroll = !matches!(flag(args, "--input-reverse-scroll").as_deref(), Some("off"));
     let start: stream::CaptureStarter = std::sync::Arc::new(|session| {
         afterscreen_evdev::start(session).map(|c| Box::new(c) as Box<dyn std::any::Any + Send>)
     });
@@ -140,6 +142,7 @@ fn input_hook(args: &[String]) -> Result<Option<stream::InputHook>, String> {
         file,
         accept_remote,
         remote,
+        remote_file: flag(args, "--remote-input-file").map(Into::into),
     }))
 }
 

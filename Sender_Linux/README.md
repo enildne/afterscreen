@@ -117,7 +117,7 @@ Receiver 설정에서 "이더넷·Wi-Fi는 페어링한 Mac만"을 켜면, 케�
 
 ### 키보드와 마우스 공유
 
-`--input hotkey`(단축키와 Receiver 창 클릭) 또는 `--input hotkey-only`(단축키만)로 이 PC의 키보드와 마우스를 Receiver에서 쓸 수 있습니다. 기본 단축키는 Alt+Z(`--input-hotkey`로 변경)이고, `--input-reverse-scroll on`으로 Receiver에서의 마우스 스크롤 방향을 반대로 할 수 있습니다(웹 화면의 "마우스 스크롤 반전"). 가장자리 모드가 없는 Linux에서는 Receiver 창이 있는 쪽을 정할 필요가 없어서 그 설정은 없습니다. Receiver가 입력 재생을 켜 두어야 하고(그렇지 않으면 "Receiver가 입력을 받지 않음"이라고 알리고 아무것도 가로채지 않습니다), 입력은 세션 비밀로 서명되어 인증된 연결로만 갑니다.
+`--input hotkey`(단축키와 Receiver 창 클릭) 또는 `--input hotkey-only`(단축키만)로 이 PC의 키보드와 마우스를 Receiver에서 쓸 수 있습니다. 기본 단축키는 Alt+Z(`--input-hotkey`로 변경)이고, Receiver에서의 마우스 스크롤 방향은 기본으로 반전해서 보냅니다(Windows Sender와 같은 부호). `--input-reverse-scroll off`로 끌 수 있습니다(웹 화면의 "마우스 스크롤 반전"). 가장자리 모드가 없는 Linux에서는 Receiver 창이 있는 쪽을 정할 필요가 없어서 그 설정은 없습니다. Receiver가 입력 재생을 켜 두어야 하고(그렇지 않으면 "Receiver가 입력을 받지 않음"이라고 알리고 아무것도 가로채지 않습니다), 입력은 세션 비밀로 서명되어 인증된 연결로만 갑니다.
 
 Receiver에 입력이 있는 동안 누른 수식키(Windows 키, Alt 등)는 이 PC로 전달하지 않습니다. 전달하면 Windows+C마다 이 PC의 개요 화면이 열립니다. 넘기기 전에 이 PC에서 이미 눌려 있던 수식키(단축키의 Alt)는 뗄 때 이 PC로 전달해서 눌린 채로 남지 않게 합니다.
 

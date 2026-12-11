@@ -35,7 +35,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self { display: "extend".into(), size: "2880x1620".into(), connector: "eDP-1".into(), fps: 60,
                path: "auto".into(), gpu: true, brightness: false, sound: false, language: "korean".into(),
-               input: "off".into(), input_reverse_scroll: false, input_hotkey: "alt+z".into(), remote_input: false }
+               input: "off".into(), input_reverse_scroll: true, input_hotkey: "alt+z".into(), remote_input: false }
     }
 }
 
@@ -113,7 +113,7 @@ mod tests {
         let s = Settings { input: "hotkey".into(), input_reverse_scroll: true, input_hotkey: "Ctrl+Alt+K".into(), ..Default::default() };
         assert_eq!(s.input_line(), "hotkey right ctrl+alt+k reverse");
         assert_eq!(afterscreen_input::InputSettings::from_line(&s.input_line()).map(|i| i.to_line()), Ok(s.input_line()));
-        assert_eq!(Settings::default().input_line(), "off right alt+z");
+        assert_eq!(Settings::default().input_line(), "off right alt+z reverse");
     }
 
     #[test]
@@ -123,7 +123,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&p, br#"{"fps":30,"language":"english"}"#).unwrap();
         let s = Settings::load(&p);
-        assert_eq!((s.fps, s.input.as_str(), s.input_reverse_scroll, s.remote_input), (30, "off", false, false));
+        assert_eq!((s.fps, s.input.as_str(), s.input_reverse_scroll, s.remote_input), (30, "off", true, false));
         let _ = std::fs::remove_dir_all(dir);
     }
 
