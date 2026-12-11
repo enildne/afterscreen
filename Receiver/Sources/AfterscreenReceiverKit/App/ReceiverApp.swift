@@ -325,6 +325,7 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
             if !on, lane.input.flags & InputOptionFlags.raise != 0 { lane.screen.bringToFront() }
         }
         input.streamArea = { [weak lane] in lane?.screen.pictureScreenRect }
+        input.edgeReturnAllowed = { [weak lane] in lane?.screen.isOnActiveSpace ?? true }
         input.onMode = { [weak self, weak lane] _ in
             guard let self = self, let lane = lane else { return }
             self.updatePointer(lane)

@@ -85,6 +85,20 @@ final class InputInjectorTests: XCTestCase {
         XCTAssertEqual(states(), [true, false])
     }
 
+    func testEdgeModeStaysWhileTheStreamIsOnAnotherSpace() {
+        var shown = false
+        let (i, sent, _) = injector(allowed: true)
+        i.edgeReturnAllowed = { shown }
+        i.control(.mode(1, side: .right))
+        i.control(.enter(y: 0.5, reason: .edge, modifiers: 0))
+        i.play(.move(dx: -4, dy: 0))
+        XCTAssertTrue(i.active, "the pointer at the edge of another Space's screen does not leave")
+        XCTAssertFalse(sent().contains { if case .leave = $0 { return true } else { return false } })
+        shown = true
+        i.play(.move(dx: -4, dy: 0))
+        XCTAssertFalse(i.active, "with the stream in front the edge leaves as before")
+    }
+
     func testReleaseEndsWithoutAnswering() {
         let (i, sent, states) = injector(allowed: true)
         i.control(.enter(y: 0.5, reason: .edge, modifiers: 0))
