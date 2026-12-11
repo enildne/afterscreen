@@ -64,6 +64,8 @@ pub trait RemoteInputPlayer: Send {
     fn lift(&mut self);
     /// Once a second: what was held for a quiet receiver is let go.
     fn tick(&mut self) {}
+    /// The receiver sent a keepalive: it is there, so what is held stays held.
+    fn heard(&mut self) {}
 }
 
 /// What the router is asked to run.
@@ -292,6 +294,11 @@ impl InputSession {
                 InputControl::Leave { .. } | InputControl::Release | InputControl::Enter { .. } => {
                     if let Some(p) = i.player.as_mut() {
                         p.lift();
+                    }
+                }
+                InputControl::Keepalive => {
+                    if let Some(p) = i.player.as_mut() {
+                        p.heard();
                     }
                 }
                 _ => {}
@@ -601,6 +608,7 @@ mod tests {
     struct PlayLog {
         played: Vec<InputEvent>,
         lifts: u32,
+        heard: u32,
     }
 
     struct Player(Arc<Mutex<PlayLog>>);
@@ -612,6 +620,26 @@ mod tests {
         fn lift(&mut self) {
             self.0.lock().unwrap().lifts += 1;
         }
+        fn heard(&mut self) {
+            self.0.lock().unwrap().heard += 1;
+        }
+    }
+
+    #[test]
+    fn a_keepalive_from_the_receiver_tells_the_player_it_is_there() {
+        let (s, _log) = make(InputSharingMode::Hotkey, true);
+        let plays = Arc::new(Mutex::new(PlayLog::default()));
+        s.set_remote_player(Some(Box::new(Player(plays.clone()))));
+        s.set_accepts_remote(true);
+        s.set_channel(Some((&SECRET, &NONCE)));
+        let mut r = receiver_sealer();
+        let keepalive = encode_control(&InputControl::Keepalive);
+        s.receive(&r.seal(MessageType::InputControl, &keepalive).unwrap());
+        assert_eq!(plays.lock().unwrap().heard, 1);
+        // Not while this PC does not accept the receiver's input
+        s.set_accepts_remote(false);
+        s.receive(&r.seal(MessageType::InputControl, &keepalive).unwrap());
+        assert_eq!(plays.lock().unwrap().heard, 1);
     }
 
     #[test]

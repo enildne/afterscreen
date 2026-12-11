@@ -94,6 +94,10 @@ pub struct InputHook {
     /// Hello advertised `remoteInput`: play Receiver→Sender events when `remote` can build an injector.
     pub accept_remote: bool,
     pub remote: Option<RemotePlayerStarter>,
+    /// A file holding `on` or `off`, read twice a second: lets a front end stop playing the receiver's input at
+    /// once (and start again, only if `accept_remote` was on when this connection was made, because the hello
+    /// that told the receiver cannot be sent again).
+    pub remote_file: Option<std::path::PathBuf>,
 }
 
 fn attach_remote_playback(session: &InputSession, hook: &InputHook, verbose: bool) {
@@ -417,6 +421,26 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
         }
         _ => None,
     };
+    let remote_thread = match (&input_session, opts.input.as_ref().and_then(|h| h.remote_file.clone().filter(|_| h.accept_remote))) {
+        (Some(sess), Some(file)) => {
+            let (sess, stop) = (sess.clone(), cursor_stop.clone());
+            let wants = move || match std::fs::read_to_string(&file).ok().as_deref().map(str::trim) {
+                Some("off") => Some(false),
+                Some("on") => Some(true),
+                _ => None,
+            };
+            Some(thread::Builder::new().name("as-remote-input-setting".into()).spawn(move || {
+                let mut last = true;
+                while !stop.load(Ordering::Relaxed) {
+                    if let Some(now) = wants() {
+                        if now != last { last = now; sess.set_accepts_remote(now); }
+                    }
+                    for _ in 0..5 { if stop.load(Ordering::Relaxed) { return; } thread::sleep(Duration::from_millis(100)); }
+                }
+            }).expect("spawn remote input setting"))
+        }
+        _ => None,
+    };
     let cursor_thread = {
         let input_session = input_session.clone();
         let (input_route, input_secret) = (input_route.clone(), input_secret.clone());
@@ -479,12 +503,34 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
             let send = |f: Frame| match &chan { Some(c) => c.send(&f), None => main.send(&f) };
             let mut n = 0u64;
             let mut last_tick = Instant::now();
+            // The compositor reports the pointer with the video frames, a few dozen times a second at best; the
+            // devices' own movement fills in between (see `pointer_motion`)
+            let motion = crate::pointer_motion::PointerMotion::start();
+            if verbose { println!("cursor: pointer motion {}", if motion.is_some() { "read from the devices between the compositor's reports" } else { "not available, the compositor's reports only" }); }
+            let mut predictor = crate::pointer_motion::PointerPredictor::new(sw, sh);
+            let (mut shown, mut last_report) = (false, Instant::now());
+            let mut guessed = 0u64;
             while !stop.load(Ordering::Relaxed) {
                 if last_tick.elapsed() >= Duration::from_secs(1) {
                     last_tick = Instant::now();
                     if let Some(s) = &input_session { s.tick(); }
                 }
-                let Some(u) = cursor_box.wait(Duration::from_millis(100)) else { continue };
+                let fresh = shown && last_report.elapsed() < Duration::from_millis(250);
+                let wait = if motion.is_some() && fresh { Duration::from_millis(8) } else { Duration::from_millis(100) };
+                let update = cursor_box.wait(wait);
+                let moved = motion.as_ref().map(|m| m.take()).unwrap_or((0.0, 0.0));
+                let Some(u) = update else {
+                    if fresh {
+                        if let Some((x, y)) = predictor.moved(moved) {
+                            send(Frame::new(MessageType::CursorPos, afterscreen_protocol::wire::cursor_pos(x / sw, y / sh, true)));
+                            guessed += 1;
+                        }
+                    }
+                    continue;
+                };
+                if u.visible { predictor.report(u.x, u.y, moved); } else { predictor.forget(); }
+                shown = u.visible;
+                last_report = Instant::now();
                 if let Some(b) = &u.bitmap {
                     if let Some(png) = encode_png(b) {
                         if verbose { println!("cursor shape: {}x{} hotspot ({},{}) png {} bytes", b.width, b.height, b.hot_x, b.hot_y, png.len()); }
@@ -496,7 +542,8 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
                 n += 1;
                 if verbose && n % 200 == 1 { println!("cursor: update {n} at ({:.3},{:.3}) visible={}", u.x / sw, u.y / sh, u.visible); }
             }
-            if verbose { println!("cursor: {n} updates sent"); }
+            if let Some(m) = &motion { m.stop(); }
+            if verbose { println!("cursor: {n} updates sent, {guessed} in between from the devices"); }
         }).expect("spawn cursor")
     };
 
@@ -813,6 +860,7 @@ pub fn stream(a: Admitted, opts: &StreamOptions, stop: Arc<AtomicBool>) -> Resul
     // Input comes back to this PC first, with the channel still up to tell the receiver
     cursor_stop.store(true, Ordering::Relaxed);
     if let Some(t) = input_thread { let _ = t.join(); }
+    if let Some(t) = remote_thread { let _ = t.join(); }
     drop(input_capture.lock().unwrap_or_else(|e| e.into_inner()).take());
     if let Some(s) = &input_session { s.stop(); }
     let _ = cursor_thread.join();
