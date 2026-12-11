@@ -81,7 +81,15 @@ final class TileFrameTests: XCTestCase {
 
     private func raw() -> Data {
         let size = runs.reduce(0) { $0 + $1.bytes(in: g) }
-        return Data((0..<size).map { UInt8(($0 / 4096) * 3 + ($0 % 16 == 0 ? 1 : 0)) })
+        // Spelled out step by step: some Swift compilers give up on the one-line form
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(size)
+        for i in 0..<size {
+            let base = (i / 4096) * 3
+            let bump = i % 16 == 0 ? 1 : 0
+            bytes.append(UInt8(base + bump))
+        }
+        return Data(bytes)
     }
 
     /// First half LZ4, second half stored

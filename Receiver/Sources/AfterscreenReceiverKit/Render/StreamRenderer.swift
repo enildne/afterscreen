@@ -701,8 +701,14 @@ final class StreamRenderer {
     /// black, luma scale, chroma mid, chroma scale
     /// 10-bit codes sit in the high bits of 16
     static func videoRange(tenBit: Bool) -> SIMD4<Float> {
-        tenBit ? SIMD4(Float(64 << 6) / 65535, 65535 / Float(876 << 6), Float(512 << 6) / 65535, 65535 / Float(896 << 6))
-            : SIMD4(16 / 255, 255 / 219, 128 / 255, 255 / 224)
+        // Spelled out with Float values: a literal ternary of SIMD4 initialisers is read as SIMD4<Int> by some compilers
+        if tenBit {
+            let black = Float(64 << 6) / 65535, luma = 65535 / Float(876 << 6)
+            let mid = Float(512 << 6) / 65535, scale = 65535 / Float(896 << 6)
+            return SIMD4<Float>(black, luma, mid, scale)
+        }
+        let black: Float = 16.0 / 255.0, luma: Float = 255.0 / 219.0, mid: Float = 128.0 / 255.0, scale: Float = 255.0 / 224.0
+        return SIMD4<Float>(black, luma, mid, scale)
     }
 
     /// Draws the tile picture plus masked video; commits `cb`

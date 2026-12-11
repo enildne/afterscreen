@@ -1,0 +1,37 @@
+# Linux Sender (Rust): build and unit tests on every push. No GNOME or GPU here, so tests needing them are not run.
+name: Linux Sender
+
+on:
+  push:
+    branches: ['**']
+    paths: ['Sender_Linux/**', '.github/workflows/linux.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: Sender_Linux
+    steps:
+      - uses: actions/checkout@v4
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libpipewire-0.3-dev libspa-0.2-dev \
+            libva-dev libclang-dev clang libvulkan-dev libdbus-1-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: Sender_Linux
+      - name: Build
+        run: cargo build --release
+      - name: Test
+        run: cargo test --release

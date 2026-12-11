@@ -185,9 +185,19 @@ final class TileEncoderTests: XCTestCase {
         let w = 200, h = 136 // 4×3 tiles; last column 8 px wide, last row 8 px tall
         let g = TileGeometry(width: w, height: h)
         let encoder = try TileEncoder(device: device, geometry: g)
-        let rgba = (0..<w * h).flatMap { i -> [UInt8] in [UInt8(i % 199), UInt8(i % 97), UInt8((i / w) % 61), 255] }
+        // Written as loops: the one-line flatMap/map forms do not type-check in reasonable time on every Swift compiler
+        var rgba: [UInt8] = []
+        rgba.reserveCapacity(w * h * 4)
+        for i in 0..<(w * h) {
+            rgba.append(UInt8(i % 199))
+            rgba.append(UInt8(i % 97))
+            rgba.append(UInt8((i / w) % 61))
+            rgba.append(255)
+        }
         let frame = try XCTUnwrap(encoder.encode(texture: texture(width: w, height: h, rgba: rgba), forceAll: true, dirty: nil))
-        XCTAssertEqual(frame.runs, (0..<3).map { TileRun(row: $0, first: 0, count: 4) })
+        var expectedRuns: [TileRun] = []
+        for row in 0..<3 { expectedRuns.append(TileRun(row: row, first: 0, count: 4)) }
+        XCTAssertEqual(frame.runs, expectedRuns)
         XCTAssertEqual(frame.data.count, g.blocksX * g.blocksY * 16)
         let ref = encoder.reference
         var offset = 0, mismatches = 0
@@ -321,11 +331,15 @@ final class MotionTests: XCTestCase {
         moving.data.withUnsafeBytes { raw in
             for by in 0..<g.blocksY {
                 for bx in 0..<g.blocksX {
-                    let px = decodeBC1(UnsafeRawBufferPointer(rebasing: raw[((by * g.blocksX + bx) * 8)..<((by * g.blocksX + bx) * 8 + 8)]))
+                    let start: Int = (by * g.blocksX + bx) * 8
+                    let px = decodeBC1(UnsafeRawBufferPointer(rebasing: raw[start..<(start + 8)]))
                     for i in 0..<16 {
-                        let s = source[(by * 4 + i / 4) * w + bx * 4 + i % 4]
-                        let d = [Int(s >> 16 & 255) - px[i].0, Int(s >> 8 & 255) - px[i].1, Int(s & 255) - px[i].2]
-                        se += Double(d.reduce(0) { $0 + $1 * $1 })
+                        let at: Int = (by * 4 + i / 4) * w + bx * 4 + i % 4
+                        let s: UInt32 = source[at]
+                        let dr: Int = Int((s >> 16) & 255) - px[i].0
+                        let dg: Int = Int((s >> 8) & 255) - px[i].1
+                        let db: Int = Int(s & 255) - px[i].2
+                        se += Double(dr * dr + dg * dg + db * db)
                     }
                 }
             }
@@ -569,6 +583,8 @@ final class TilePackerTests: XCTestCase {
 final class TileEncoderPerformanceTests: XCTestCase {
     /// 5K frame must encode and diff well inside a 60 Hz frame on the GPU
     func test5KEncodeFitsFrameBudget() throws {
+        // A GitHub Actions Mac is a virtual machine with a software GPU: the time budget is for real hardware
+        try XCTSkipIf(ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] != nil, "timing needs a real GPU")
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let g = TileGeometry(width: 5120, height: 2880)
         let encoder = try TileEncoder(device: device, geometry: g)

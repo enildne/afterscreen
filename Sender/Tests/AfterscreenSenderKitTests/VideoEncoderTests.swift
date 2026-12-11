@@ -71,6 +71,8 @@ final class VideoEncoderTests: XCTestCase {
     /// Plane texel i sits on source pixel i × ratio
     /// True for BGRA sources; ARGB2101010 scales from texel centres
     func testScalingPutsEachTexelOnItsTopLeftSourcePixel() throws {
+        // The software GPU of a GitHub Actions Mac samples the scaled texture differently from real hardware
+        try XCTSkipIf(ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] != nil, "pixel positions need a real GPU")
         let format = Capture.configuration(size: PixelSize(width: 1024, height: 576)).pixelFormat
         for tenBit in [false, true] {
             let layer = VideoLayer(codec: .hevc, pixels: PixelSize(width: 512, height: 288), bitrate: 20_000_000, tenBit: tenBit)
