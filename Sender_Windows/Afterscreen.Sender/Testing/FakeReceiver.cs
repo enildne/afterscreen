@@ -169,12 +169,13 @@ public sealed class FakeReceiver : IDisposable
                             State = "handover-fail";
                             return;
                         }
+                        // Counted before the answer goes out: a test that has read HandoverOK checks the count at once
+                        Handovers++;
+                        State = "handover-proven";
                         Write(stream, JsonWire.Message(MessageType.HandoverOK, new AuthProof
                         {
                             Mac = Handover.Proof(secret, Handover.Role.Receiver, req.Nonce, challengeNonce),
                         }));
-                        Handovers++;
-                        State = "handover-proven";
                         // Stay on this connection for probe / switchover / stream.
                         break;
                     }

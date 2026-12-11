@@ -111,9 +111,10 @@ final class StatLabelsTests: XCTestCase {
         // Arrowhead: top right on the sender, bottom left on the receiver
         let head = NSPoint(x: c.x + 0.8, y: c.y + 1.75), tail = NSPoint(x: c.x - 0.8, y: c.y - 1.75)
         XCTAssertLessThan(try alpha(sender, at: head), 0.1)
-        XCTAssertGreaterThan(try alpha(sender, at: tail), 0.9)
+        // Anti-aliasing of the arrow's thin stroke differs a little between macOS releases: well above clear is enough
+        XCTAssertGreaterThan(try alpha(sender, at: tail), 0.75)
         XCTAssertLessThan(try alpha(receiver, at: tail), 0.1)
-        XCTAssertGreaterThan(try alpha(receiver, at: head), 0.9)
+        XCTAssertGreaterThan(try alpha(receiver, at: head), 0.75)
         // Disc flush with the bezel's outer corner
         XCTAssertEqual(c.x + r, StatusIcon.screen.maxX + StatusIcon.bezel, accuracy: 0.01)
         XCTAssertEqual(c.y + r, StatusIcon.screen.maxY + StatusIcon.bezel, accuracy: 0.01)

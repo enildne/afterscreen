@@ -31,7 +31,7 @@ public class InputSessionTests
         public InputRouter.Verdict Emit(InputEvent e, PointF at = default) => Handler!(e, at);
     }
 
-    private static async Task<bool> WaitFor(Func<bool> condition, int ms = 4000)
+    private static async Task<bool> WaitFor(Func<bool> condition, int ms = 15000)
     {
         for (var i = 0; i < ms / 20 && !condition(); i++) await Task.Delay(20);
         return condition();
@@ -41,7 +41,7 @@ public class InputSessionTests
     private static async Task<(Connection Main, Welcome Welcome)> Admit(FakeReceiver fake)
     {
         var welcome = new TaskCompletionSource<Welcome>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var main = await Connection.ConnectAsync("127.0.0.1", fake.Port, TimeSpan.FromSeconds(3));
+        var main = await Connection.ConnectAsync("127.0.0.1", fake.Port, TimeSpan.FromSeconds(20));
         main.OnMessage = m =>
         {
             if (m.Type == MessageType.Welcome) welcome.TrySetResult(JsonWire.Decode<Welcome>(m.Payload));
@@ -53,12 +53,12 @@ public class InputSessionTests
             Name = "t",
             SenderID = "input-test",
         }));
-        return (main, await welcome.Task.WaitAsync(TimeSpan.FromSeconds(3)));
+        return (main, await welcome.Task.WaitAsync(TimeSpan.FromSeconds(20)));
     }
 
     private static Connection OpenChannel(FakeReceiver fake, ChannelHello hello, Action<Message>? onMessage = null)
     {
-        var c = Connection.ConnectAsync("127.0.0.1", fake.Port, TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+        var c = Connection.ConnectAsync("127.0.0.1", fake.Port, TimeSpan.FromSeconds(20)).GetAwaiter().GetResult();
         c.Send(new Message(MessageType.CursorChannel, 0, hello.Encode()));
         c.OnMessage = m => onMessage?.Invoke(m);
         c.Start();

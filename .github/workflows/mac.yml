@@ -1,0 +1,30 @@
+# Mac Core, Receiver and Sender (Swift): build and tests on every push.
+name: Mac
+
+on:
+  push:
+    branches: ['**']
+    paths: ['Core/**', 'Receiver/**', 'Sender/**', 'Bench/**', 'scripts/**', 'Localization/**', 'assets/**', '.github/workflows/mac.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - name: Core
+        run: swift test --package-path Core
+      - name: Receiver
+        run: swift test --package-path Receiver
+      - name: Sender
+        run: swift test --package-path Sender

@@ -1,0 +1,32 @@
+# Windows Sender (C#, .NET 8): build and tests on every push. The runner has no GPU, so only code that does not need
+# an encoder runs; the build itself covers the rest.
+name: Windows Sender
+
+on:
+  push:
+    branches: ['**']
+    paths: ['Sender_Windows/**', '.github/workflows/windows.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: Sender_Windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build
+        run: dotnet build Afterscreen.Windows.sln -c Release
+      - name: Test
+        run: dotnet test Afterscreen.Windows.sln -c Release --no-build
