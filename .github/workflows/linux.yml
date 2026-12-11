@@ -1,10 +1,12 @@
-# Linux Sender (Rust): build and unit tests on every push. No GNOME or GPU here, so tests needing them are not run.
+# Linux Sender (Rust): build and unit tests on every push; the executable goes up as an artifact,
+# and onto the release when a v* tag is pushed. No GNOME or GPU here, so tests needing them are not run.
 name: Linux Sender
 
 on:
   push:
     branches: ['**']
     paths: ['Sender_Linux/**', '.github/workflows/linux.yml']
+    tags: ['v*']
   workflow_dispatch:
 
 concurrency:
@@ -12,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -35,3 +37,17 @@ jobs:
         run: cargo build --release
       - name: Test
         run: cargo test --release
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp target/release/afterscreen dist/
+          tar -C dist -czf afterscreen-linux-x86_64.tar.gz afterscreen
+      - uses: actions/upload-artifact@v4
+        with:
+          name: afterscreen-linux-x86_64
+          path: Sender_Linux/afterscreen-linux-x86_64.tar.gz
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Sender_Linux/afterscreen-linux-x86_64.tar.gz

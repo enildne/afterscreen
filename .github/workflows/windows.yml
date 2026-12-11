@@ -1,4 +1,5 @@
-# Windows Sender (C#, .NET 8): build and tests on every push. The runner has no GPU, so only code that does not need
+# Windows Sender (C#, .NET 8): build and tests on every push; the app and the CLI go up as an artifact,
+# and onto the release when a v* tag is pushed. The runner has no GPU, so only code that does not need
 # an encoder runs; the build itself covers the rest.
 name: Windows Sender
 
@@ -6,6 +7,7 @@ on:
   push:
     branches: ['**']
     paths: ['Sender_Windows/**', '.github/workflows/windows.yml']
+    tags: ['v*']
   workflow_dispatch:
 
 concurrency:
@@ -13,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -30,3 +32,25 @@ jobs:
         run: dotnet build Afterscreen.Windows.sln -c Release
       - name: Test
         run: dotnet test Afterscreen.Windows.sln -c Release --no-build
+      - name: Publish
+        run: |
+          dotnet publish Afterscreen.Sender.App/Afterscreen.Sender.App.csproj -c Release -r win-x64 --self-contained false -o out/app
+          dotnet publish Afterscreen.Sender/Afterscreen.Sender.csproj -c Release -r win-x64 --self-contained false -o out/cli
+      - name: Package
+        shell: pwsh
+        run: |
+          Compress-Archive -Path out/app/* -DestinationPath afterscreen-windows-sender-x64.zip -Force
+          Compress-Archive -Path out/cli/* -DestinationPath afterscreen-windows-cli-x64.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: afterscreen-windows-x64
+          path: |
+            Sender_Windows/afterscreen-windows-sender-x64.zip
+            Sender_Windows/afterscreen-windows-cli-x64.zip
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            Sender_Windows/afterscreen-windows-sender-x64.zip
+            Sender_Windows/afterscreen-windows-cli-x64.zip
