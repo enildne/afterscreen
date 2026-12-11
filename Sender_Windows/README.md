@@ -56,7 +56,7 @@ Mac **Afterscreen Sender**와 같은 프로토콜(protocol 11)로 Receiver에 �
 
 ## 키보드·마우스 공유
 
-이 PC의 키보드와 마우스로 Receiver Mac을 조작합니다. Mac Sender의 입력 공유와 같은 wire 형식(`inputEvent` 0x2A, `inputControl` 0x2B, 서명 포함)을 쓰므로 **Receiver는 수정하지 않았습니다.** 규칙은 Mac 저장소 README의 "Input sharing"과 "Input authentication"입니다.
+이 PC의 키보드와 마우스로 Receiver Mac을 조작합니다. Mac Sender의 입력 공유와 같은 wire 형식(`inputEvent` 0x2A, `inputControl` 0x2B, 서명 포함)을 쓰므로 **Receiver는 수정하지 않고 쓸 수 있습니다**(입력 허브와 Sender 여러 대 동시 수신은 이후 Receiver에 추가). 규칙은 Mac 저장소 README의 "Input sharing"과 "Input authentication"입니다.
 
 ### 쓰는 법
 
@@ -80,6 +80,15 @@ Mac **Afterscreen Sender**와 같은 프로토콜(protocol 11)로 Receiver에 �
 - 입력이 Receiver에 있는 동안 이 PC의 포인터는 가운데에 고정되고(화면 끝에 막히지 않도록), 이동량은 거기서부터의 거리입니다(포인터 가속이 적용된 값). 휠은 120단위를 모아 칸 수로 보냅니다. 클릭 횟수는 시스템의 더블클릭 시간·거리로 셉니다.
 - Alt나 Windows를 누른 채 삼킨 키가 있으면 메뉴·시작 화면이 열리지 않도록 빈 키를 하나 넣습니다.
 - 서명은 하지만 **암호화는 하지 않습니다**: 키 입력 내용은 네트워크에서 읽을 수 있습니다.
+
+### Receiver의 입력 받기와 입력 허브
+
+반대 방향도 됩니다. 설정 카드의 "…의 키보드·마우스 받기"(기본 꺼짐, 입력 공유 모드와 따로이고 끄면 곧바로 재생을 멈추고 켜면 다음 연결부터 적용)를 켜면 Hello에 `remoteInput`을 실어, Receiver가 보낸 키보드·마우스를 이 PC에서 `SendInput`으로 재생합니다. Receiver 한 대가 Sender 여러 대를 받을 때, 다른 Sender(Mac, Linux)의 입력을 Receiver가 이 PC로 넘기는 입력 허브의 대상이 되기 위한 스위치입니다. 이 PC가 소스일 때도 허브가 같이 동작합니다. 핫키로 입력을 Receiver에 가져간 뒤 다른 Sender의 창을 클릭하면 그쪽으로 넘어가고, 같은 핫키로 돌아옵니다.
+
+- 이동량은 논리 점에 포인터가 있는 모니터의 DPI 배율을 곱해 보내고, 이 PC 화면 밖으로 나가지 않습니다.
+- 스크롤은 Receiver가 이 PC의 `SendInput` 부호에 맞춰 보내 줍니다. 그래서 이 PC의 "휠 방향" 설정은 Receiver에서 오는 입력에 영향을 주지 않습니다.
+- 입력은 방향마다 따로 서명합니다.
+- 설계 의도와 접근은 [docs/multi-sender-input-hub.md](../docs/multi-sender-input-hub.md)에 있습니다.
 
 ### 한계
 
