@@ -43,6 +43,8 @@ public sealed class AppModel
     private string? _latestTag;
     /// <summary>Mac AutoConnect.paused: user hit Disconnect; cleared when that receiver leaves the list.</summary>
     private bool _autoPaused;
+    /// <summary>The receiver run a Bye pause was set for (see <see cref="AutoPausePolicy"/>); null for a pause by the user.</summary>
+    private string? _pausedSignature;
     private int _autoFailures;
     private CancellationTokenSource? _autoRetry;
     private readonly SystemSleep _systemSleep = new();
@@ -257,7 +259,7 @@ public sealed class AppModel
     private void ClearAutoPauseIfGone()
     {
         if (!_autoPaused) return;
-        if (PickAutoTarget() is null) _autoPaused = false;
+        if (AutoPausePolicy.Ended(PickAutoTarget(), _pausedSignature)) _autoPaused = false;
     }
 
     private void ScheduleAutoRetry()
@@ -597,6 +599,7 @@ public sealed class AppModel
     public void Disconnect(bool powerReceiver = false)
     {
         _autoPaused = true;                                  // Mac AutoConnect.userDisconnected
+        _pausedSignature = null;                             // ends only when the receiver leaves the list
         _autoRetry?.Cancel();
         var session = _session;
         // Mac close: PowerOff only while streaming a display session; else stop immediately.
@@ -1085,8 +1088,11 @@ public sealed class AppModel
             }
             else if (pauseAuto)
             {
-                // Mac: a stop on the receiver counts as Disconnect here (cleared when it leaves Bonjour).
-                _autoPaused = true;
+                // Mac: a stop on the receiver counts as Disconnect here. The pause ends when it leaves Bonjour or comes back as a
+                // new run (port/address/name); if it is already gone from the list, there is nothing to pause.
+                var target = PickAutoTarget();
+                _autoPaused = target is not null;
+                _pausedSignature = target is null ? null : AutoPausePolicy.Signature(target);
                 _autoRetry?.Cancel();
             }
             else if (!_autoPaused) ScheduleAutoRetry();
