@@ -392,6 +392,13 @@ struct AutoConnect {
 
     mutating func userDisconnected() { paused = true }
 
+    /// The list changed: a pause ends once its receiver is gone, or is back on a new run
+    /// Not only when a connect is considered: its leaving raises no such call
+    mutating func listChanged(_ list: [DiscoveredReceiver], last: String?, returned: Bool) {
+        guard paused else { return }
+        if returned || !list.contains(where: { $0.name == last }) { paused = false }
+    }
+
     /// 3 s, doubling to 60 s
     /// For sessions that drop or fail to start
     mutating func nextRetryDelay() -> TimeInterval {

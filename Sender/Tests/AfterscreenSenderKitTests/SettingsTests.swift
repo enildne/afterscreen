@@ -236,6 +236,24 @@ final class AutoConnectTests: XCTestCase {
         XCTAssertEqual(rule.target(in: [receiver("iMac")], last: "iMac", enabled: true)?.name, "iMac", "until the receiver goes away")
     }
 
+    func testAPauseEndsWhenItsReceiverLeavesTheList() {
+        var rule = AutoConnect()
+        rule.userDisconnected()
+        // Its leaving raises no connect to consider; the list change alone ends the pause
+        rule.listChanged([receiver("iMac")], last: "iMac", returned: false)
+        XCTAssertNil(rule.target(in: [receiver("iMac")], last: "iMac", enabled: true), "still listed: paused")
+        rule.listChanged([], last: "iMac", returned: false)
+        XCTAssertEqual(rule.target(in: [receiver("iMac")], last: "iMac", enabled: true)?.name, "iMac", "back after it went")
+    }
+
+    func testAPauseEndsWhenTheReceiverReturnsOnANewRun() {
+        var rule = AutoConnect()
+        rule.userDisconnected()
+        // Restarted at once: the same name, a new port, no removal in between
+        rule.listChanged([receiver("iMac")], last: "iMac", returned: true)
+        XCTAssertEqual(rule.target(in: [receiver("iMac")], last: "iMac", enabled: true)?.name, "iMac")
+    }
+
     func testRetryBackoffDoublesToAMinuteAndResetsOnStreaming() {
         var rule = AutoConnect()
         XCTAssertEqual((0..<6).map { _ in rule.nextRetryDelay() }, [3, 6, 12, 24, 48, 60])

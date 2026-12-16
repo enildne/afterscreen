@@ -955,4 +955,34 @@ final class DiscoveryTests: XCTestCase {
     func testResolveRetriesBackOffToFifteenSeconds() {
         XCTAssertEqual((0..<5).map(Discovery.retryDelay(after:)), [2, 4, 8, 15, 15])
     }
+
+    /// A login keychain still locked at launch reads no pairs; a later read finds them
+    func testPairingsReadAgainOnceTheKeychainOpens() {
+        let store = MemoryPairingStore()
+        let suite = "afterscreen.test.\(UUID().uuidString)"
+        let model = AppModel(settings: SenderSettings(defaults: UserDefaults(suiteName: suite)!), pairings: store)
+        XCTAssertTrue(model.pairedIDs.isEmpty)
+
+        store.save(Data([1]), for: "FF62EED8", name: "iMac")
+        XCTAssertTrue(model.pairedIDs.isEmpty, "read once at launch")
+        model.refreshPairings()
+        XCTAssertEqual(model.pairedIDs, ["FF62EED8"])
+    }
+
+    func testASearchThatDidNotStartIsTriedAgainWithBackoff() {
+        var pending: [(delay: TimeInterval, run: () -> Void)] = []
+        let discovery = Discovery { pending.append(($0, $1)) }
+        let browser = NetServiceBrowser()
+        discovery.netServiceBrowser(browser, didNotSearch: [:])
+        XCTAssertEqual(pending.map(\.delay), [Discovery.retryDelay(after: 0)])
+
+        // One try waits at a time
+        discovery.netServiceBrowser(browser, didNotSearch: [:])
+        XCTAssertEqual(pending.count, 1)
+
+        pending.removeFirst().run()
+        discovery.netServiceBrowser(browser, didNotSearch: [:])
+        XCTAssertEqual(pending.map(\.delay), [Discovery.retryDelay(after: 1)])
+        discovery.stop()
+    }
 }

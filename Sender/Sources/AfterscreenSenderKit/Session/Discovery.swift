@@ -28,6 +28,9 @@ final class Discovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
     /// One scheduled retry per service; a dropped token cancels it
     private var pending: [ObjectIdentifier: UUID] = [:]
     private let schedule: (TimeInterval, @escaping () -> Void) -> Void
+    /// Searches that did not start, for the retry backoff
+    private var searchFailures = 0
+    private var searchToken: UUID?
 
     init(schedule: @escaping (TimeInterval, @escaping () -> Void) -> Void = { delay, work in
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -44,6 +47,33 @@ final class Discovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
         browser.stop()
     }
 
+    /// Nothing listed: search again, as after a launch before the network was up
+    /// A list in use is left alone: stopping a search would drop what it found
+    func restartIfEmpty() {
+        guard resolved.isEmpty else { return }
+        browser.stop()
+        services.removeAll()
+        failures.removeAll()
+        pending.removeAll()
+        start()
+    }
+
+    /// The search could not start (no network yet, Local Network not answered): try again
+    /// 2 s, doubling to 15 s, one try scheduled at a time
+    func netServiceBrowser(_ browser: NetServiceBrowser, didNotSearch errorDict: [String: NSNumber]) {
+        guard searchToken == nil else { return }
+        let token = UUID()
+        searchToken = token
+        let delay = Discovery.retryDelay(after: searchFailures)
+        searchFailures += 1
+        schedule(delay) { [weak self] in
+            guard let self = self, self.searchToken == token else { return }
+            self.searchToken = nil
+            self.browser.stop()
+            self.start()
+        }
+    }
+
     /// Resolves `name` again after a failed connection
     /// A fast restart moves the port without a browser event
     /// Stopped first: a resolve still running refuses another
@@ -55,6 +85,7 @@ final class Discovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
     }
 
     func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
+        searchFailures = 0
         services.append(service)
         service.delegate = self
         service.resolve(withTimeout: 5)

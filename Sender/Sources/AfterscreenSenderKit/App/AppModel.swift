@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import CoreGraphics
 import Network
+import os
 import AfterscreenCore
 
 /// Menu bar popover state; connects by hand or automatically
@@ -49,6 +50,11 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var wrongCodes = 0
     private var auto = AutoConnect()
     private var retry: DispatchWorkItem?
+    private var pairingRecheck: DispatchWorkItem?
+    private var pairingRechecks = 0
+    static let pairingRecheckEvery: TimeInterval = 10
+    static let pairingRechecksMax = 12
+    private static let log = Logger(subsystem: "io.github.lakystars.afterscreen.sender", category: "autoconnect")
     /// Reconnect target once the replaced session ends
     private var reconnect: DiscoveredReceiver?
     /// Uptime of the last receiver request to connect again
@@ -101,12 +107,22 @@ public final class AppModel: ObservableObject {
             guard let self = self else { return }
             let fresh = AppModel.listsNewEndpoint(old: self.receivers, new: list)
             self.receivers = list
+            self.auto.listChanged(list, last: self.settings.lastReceiver, returned: fresh)
             self.refreshLinks()
-            if fresh { self.considerAutoConnect() }
+            if fresh {
+                self.pairingRechecks = 0
+                self.considerAutoConnect()
+            }
         }
         discovery.start()
         // Cable plug/unplug changes which links reach a receiver
-        paths.pathUpdateHandler = { [weak self] _ in DispatchQueue.main.async { self?.refreshLinks() } }
+        paths.pathUpdateHandler = { [weak self] path in
+            DispatchQueue.main.async {
+                self?.refreshLinks()
+                // A search started before the network was up finds nothing
+                if path.status == .satisfied { self?.discovery.restartIfEmpty() }
+            }
+        }
         paths.start(queue: .global(qos: .utility))
         volumeWatcher = OutputWatcher { [weak self] _ in self?.readVolume() }
         readVolume()
@@ -455,6 +471,8 @@ public final class AppModel: ObservableObject {
             // A stop on the iMac counts as a Disconnect here
             if session?.pausedByReceiver == true {
                 self.auto.userDisconnected()
+                // Already gone from the list: its leaving came before this end
+                self.auto.listChanged(self.receivers, last: self.settings.lastReceiver, returned: false)
                 self.reconnect = nil
             }
             // Receiver gave way: at once, at most every 5 s
@@ -577,11 +595,39 @@ public final class AppModel: ObservableObject {
     /// Only where no code is needed: paired, or a cable
     /// Else each retry puts a code on that iMac's screen
     private func considerAutoConnect() {
-        guard session == nil, !screensAsleep, CGPreflightScreenCaptureAccess(),
-              let receiver = auto.target(in: receivers, last: settings.lastReceiver, enabled: settings.autoConnect),
-              AppModel.connectsWithoutCode(paired: isPaired(receiver),
-                                           route: AppModel.route(pinned: settings.link, answering: links[receiver.name])) else { return }
+        guard session == nil, !screensAsleep else { return }
+        guard CGPreflightScreenCaptureAccess() else {
+            AppModel.log.info("auto connect waits: no Screen Recording access")
+            return
+        }
+        guard let receiver = auto.target(in: receivers, last: settings.lastReceiver, enabled: settings.autoConnect) else { return }
+        // Read once at launch it can be empty: a login keychain still locked then
+        if !isPaired(receiver) { refreshPairings() }
+        let route = AppModel.route(pinned: settings.link, answering: links[receiver.name])
+        guard AppModel.connectsWithoutCode(paired: isPaired(receiver), route: route) else {
+            AppModel.log.info("auto connect waits: \(receiver.name, privacy: .public) not paired, route \(String(describing: route), privacy: .public)")
+            recheckPairingSoon()
+            return
+        }
+        pairingRechecks = 0
         start(receiver, manual: false)
+    }
+
+    /// The keychain's pairs again, e.g. once it is unlocked
+    func refreshPairings() {
+        let ids = Set(pairings.pairs.map(\.id))
+        if ids != pairedIDs { pairedIDs = ids }
+    }
+
+    /// A receiver listed but not paired: the keychain may only unlock after launch
+    /// Quiet reads, every 10 s for two minutes, never a code on a screen
+    private func recheckPairingSoon() {
+        guard pairingRechecks < AppModel.pairingRechecksMax else { return }
+        pairingRechecks += 1
+        pairingRecheck?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.considerAutoConnect() }
+        pairingRecheck = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + AppModel.pairingRecheckEvery, execute: work)
     }
 
     /// A receiver newly listed or on a new port
