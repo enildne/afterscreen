@@ -41,7 +41,12 @@ final class InputSession {
     var onStatus: ((InputStatus) -> Void)?
 
     let router = InputRouter()
-    private let capture: InputCapturing = InputCapture(ignoring: [RemoteInputPlayer.marker])
+    private let capture: InputCapturing = {
+        let c = InputCapture(ignoring: [RemoteInputPlayer.marker])
+        // Hidden switch: defaults write <bundle id> rightOptionHangul -bool true
+        c.rightOptionAsHangul = UserDefaults.standard.bool(forKey: "rightOptionHangul")
+        return c
+    }()
     /// This Mac's pointer while the receiver has input
     private var pinned: CGPoint?
     private var timer: Timer?

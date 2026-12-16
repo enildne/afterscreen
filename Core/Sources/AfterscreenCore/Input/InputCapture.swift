@@ -15,6 +15,10 @@ public final class InputCapture: InputCapturing {
     /// Events this app posted itself carry one of these in `eventSourceUserData`: they are not this Mac's own input
     private let ignored: Set<Int64>
 
+    /// The right Option key goes over as the Hangul key (LANG1, usage 0x90) instead of as Alt
+    /// For a PC keyboard on a Mac: a Korean Windows or Linux receiver switches input with it
+    public var rightOptionAsHangul = false
+
     public init(ignoring markers: Set<Int64> = []) {
         ignored = markers
     }
@@ -62,11 +66,11 @@ public final class InputCapture: InputCapturing {
         }
         // What this app played itself is not this Mac's own input
         if !ignored.isEmpty, ignored.contains(event.getIntegerValueField(.eventSourceUserData)) { return Unmanaged.passUnretained(event) }
-        guard let input = InputCapture.input(type, event), let handler = handler else { return Unmanaged.passUnretained(event) }
+        guard let input = InputCapture.input(type, event, rightOptionAsHangul: rightOptionAsHangul), let handler = handler else { return Unmanaged.passUnretained(event) }
         return handler(input, event.location) == .swallow ? nil : Unmanaged.passUnretained(event)
     }
 
-    public static func input(_ type: CGEventType, _ event: CGEvent) -> InputEvent? {
+    public static func input(_ type: CGEventType, _ event: CGEvent, rightOptionAsHangul: Bool = false) -> InputEvent? {
         func mods() -> UInt8 { MacKeyMap.modifiers(cgFlags: event.flags.rawValue) }
         switch type {
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
@@ -88,11 +92,22 @@ public final class InputCapture: InputCapturing {
             return .key(usage: MacKeyMap.usage(forKeyCode: code), down: type == .keyDown,
                         modifiers: mods(), autorepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0)
         case .flagsChanged:
+            if rightOptionAsHangul, event.getIntegerValueField(.keyboardEventKeycode) == rightOptionKeyCode {
+                // Device-dependent bits: right Option 0x40, left Option 0x20; the left one stays Alt
+                let raw = event.flags.rawValue
+                var m = mods()
+                if raw & 0x20 == 0 { m &= ~InputModifiers.alt }
+                return .key(usage: hangulUsage, down: raw & 0x40 != 0, modifiers: m, autorepeat: false)
+            }
             return .modifiers(mods())
         default:
             return nil
         }
     }
+
+    private static let rightOptionKeyCode: Int64 = 61
+    /// HID usage of the Hangul key (LANG1)
+    private static let hangulUsage: UInt16 = 0x90
 
     private static func clicks(_ event: CGEvent) -> UInt8 {
         UInt8(clamping: max(1, event.getIntegerValueField(.mouseEventClickState)))

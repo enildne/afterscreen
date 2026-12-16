@@ -170,4 +170,25 @@ final class InputWireTests: XCTestCase {
         XCTAssertEqual(MacKeyMap.cgFlags(modifiers: InputModifiers.shift | InputModifiers.capsLock), 0x20000 | 0x10000)
         for m: UInt8 in 0..<32 { XCTAssertEqual(MacKeyMap.modifiers(cgFlags: MacKeyMap.cgFlags(modifiers: m)), m) }
     }
+
+    func testRightOptionCanGoOverAsTheHangulKey() throws {
+        func flagsChanged(_ raw: UInt64) throws -> CGEvent {
+            let e = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 61, keyDown: true))
+            e.type = .flagsChanged
+            e.flags = CGEventFlags(rawValue: raw)
+            return e
+        }
+        let down = try flagsChanged(0x80000 | 0x40)
+        let up = try flagsChanged(0)
+        // Off by default: a modifier change as before
+        XCTAssertEqual(InputCapture.input(.flagsChanged, down), .modifiers(InputModifiers.alt))
+        XCTAssertEqual(InputCapture.input(.flagsChanged, down, rightOptionAsHangul: true),
+                       .key(usage: 0x90, down: true, modifiers: 0, autorepeat: false))
+        XCTAssertEqual(InputCapture.input(.flagsChanged, up, rightOptionAsHangul: true),
+                       .key(usage: 0x90, down: false, modifiers: 0, autorepeat: false))
+        // The left Option held at the same time stays Alt
+        let both = try flagsChanged(0x80000 | 0x40 | 0x20)
+        XCTAssertEqual(InputCapture.input(.flagsChanged, both, rightOptionAsHangul: true),
+                       .key(usage: 0x90, down: true, modifiers: InputModifiers.alt, autorepeat: false))
+    }
 }
