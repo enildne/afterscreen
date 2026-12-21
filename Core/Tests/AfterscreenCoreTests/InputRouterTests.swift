@@ -388,6 +388,24 @@ final class InputRouterTests: XCTestCase {
         XCTAssertEqual(r.place, .remote)
     }
 
+    func testComingBackByTheHotkeyDoesNotGoOutAgainFromTheEdge() {
+        let r = router(.edge)
+        let atEdge = CGPoint(x: 999, y: 200)
+        XCTAssertEqual(r.handle(.move(dx: 5, dy: 0), at: atEdge), .swallow)
+        warps = []
+        XCTAssertEqual(r.handle(key(0x1D, true, flags: optionDown), at: atEdge), .swallow)
+        XCTAssertEqual(r.place, .local)
+        XCTAssertEqual(warps, [], "the pointer is not moved")
+        controls = []
+        XCTAssertEqual(r.handle(.move(dx: 5, dy: 0), at: atEdge), .pass, "the pointer still sits at the edge")
+        XCTAssertEqual(r.place, .local)
+        XCTAssertEqual(controls, [])
+        // Moved inward, it is armed again
+        XCTAssertEqual(r.handle(.move(dx: -30, dy: 0), at: CGPoint(x: 960, y: 200)), .pass)
+        XCTAssertEqual(r.handle(.move(dx: 40, dy: 0), at: CGPoint(x: 999, y: 200)), .swallow)
+        XCTAssertEqual(r.place, .remote)
+    }
+
     func testAClickReturnPutsThePointerWhereTheClickWasOnTheStream() {
         let r = router(.hotkey)
         r.streamArea = { CGRect(x: 100, y: 50, width: 1000, height: 600) }

@@ -328,6 +328,8 @@ public sealed class InputRouter
                     }
                     ReturnToLocal(notify: true);
                     _positionWait = PositionWaitTicks;
+                    // The pointer waited at the edge it went out by: it must move inward first, as after a click
+                    _edgeArmed = false;
                     return Verdict.Swallow;
                 }
                 // Pressed here before the switch: the sender sees its up, and its repeats go nowhere

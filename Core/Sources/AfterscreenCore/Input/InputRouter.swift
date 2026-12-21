@@ -212,7 +212,7 @@ public final class InputRouter {
             if case let .key(_, _, m, _) = event { lastModifiers = m }
             return .pass
         }
-        return place == .local ? local(event, location) : remote(event)
+        return place == .local ? local(event, location) : remote(event, at: location)
     }
 
     private func local(_ event: InputEvent, _ location: CGPoint) -> Verdict {
@@ -249,7 +249,7 @@ public final class InputRouter {
         return .pass
     }
 
-    private func remote(_ event: InputEvent) -> Verdict {
+    private func remote(_ event: InputEvent, at location: CGPoint) -> Verdict {
         switch event {
         case let .modifiers(m):
             lastModifiers = m
@@ -273,6 +273,9 @@ public final class InputRouter {
                 } else {
                     returnToLocal(notify: true)
                     positionWait = InputRouter.positionWaitTicks
+                    // The pointer waited at the edge it went out by: a nudge outward would send input out again at
+                    // once, so it must move inward first, as after a click
+                    edgeArmed = false
                 }
                 return .swallow
             }

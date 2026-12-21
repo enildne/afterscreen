@@ -336,6 +336,8 @@ impl InputRouter {
                     }
                     self.return_to_local(true, None);
                     self.position_wait = Self::POSITION_WAIT_TICKS;
+                    // The pointer waited at the edge it went out by: it must move inward first, as after a click
+                    self.edge_armed = false;
                     return Verdict::Swallow;
                 }
                 // Pressed here before the switch: the sender sees its up, and its repeats go nowhere
