@@ -122,7 +122,12 @@ final class InputInjector {
 
     /// Puts the pointer somewhere, and posts an event; tests replace both so a test run leaves the pointer alone
     var warp: (CGPoint) -> Void = { CGWarpMouseCursorPosition($0) }
-    var emit: (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }
+    var emit: (CGEvent) -> Void = {
+        $0.setIntegerValueField(.eventSourceUserData, value: InputInjector.marker)
+        $0.post(tap: .cghidEventTap)
+    }
+    /// "AFRR": on everything posted here, so this Mac's own capture does not take it for its keyboard and mouse
+    static let marker: Int64 = 0x41465252
 
     private static let log = OSLog(subsystem: "io.github.lakystars.afterscreen.receiver", category: "input")
     private func note(_ text: String) { os_log("%{public}@", log: InputInjector.log, text) }

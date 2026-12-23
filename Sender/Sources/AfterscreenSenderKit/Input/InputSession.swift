@@ -57,9 +57,21 @@ final class InputSession {
     /// Plays what the receiver sends, when this Mac said it accepts it (`Hello.remoteInput`)
     private let player: RemoteInputPlayer
     var acceptsRemote: Bool {
-        didSet { if !acceptsRemote { player.lift() } }
+        didSet {
+            if !acceptsRemote {
+                player.lift()
+                // Told at once: a receiver still driving would hold its keyboard and mouse here until our silence ends it
+                if driven { refuseDriving() }
+                driven = false
+            }
+        }
     }
     private(set) var status = InputStatus.off
+    /// The receiver's own keyboard and mouse are playing here
+    private var driven = false
+    /// The receiver's edge its input left by, told right before its enter
+    private var drivenFrom: InputSide?
+    private var returnGate = InputReturnGate()
 
     /// `receiverPlays`: the welcome's `inputInjection`
     init(mode: InputSharingMode, hotkey: InputHotkey, side: InputSide, flags: UInt8 = 0, receiverPlays: Bool,
@@ -90,6 +102,8 @@ final class InputSession {
             // Where the pointer stays: put back after every move, in case dissociating is not enough
             self?.pinned = place == .remote ? CGEvent(source: nil)?.location : nil
             os_log("%{public}@", log: InputSession.log, "place=\(place) pointer=\(String(describing: CGEvent(source: nil)?.location))")
+            // This Mac's own input has gone to the receiver: it no longer plays here
+            if place == .remote { self?.driven = false }
             self?.refresh()
         }
         capture.handler = { [weak self] event, location in
@@ -169,7 +183,13 @@ final class InputSession {
             // Not while this Mac's own keyboard and mouse are on the receiver: one direction at a time
             guard acceptsRemote, InputPermissions.accessibility, router.place == .local,
                   let event = try? InputWire.decodeEvent(payload) else { return }
-            player.play(event)
+            // The tap does not see what is played here: the router's last pointer place is stale
+            if case .move = event { router.forgetPointer() }
+            if driven, case let .move(dx, dy) = event {
+                playDriven(dx: dx, dy: dy)
+            } else {
+                player.play(event)
+            }
             return
         }
         guard let control = try? InputWire.decodeControl(payload) else { return }
@@ -180,7 +200,56 @@ final class InputSession {
         case .keepalive: player.heard()
         default: break
         }
+        if router.place == .local { receiveDriving(control) }
         router.receive(control)
+    }
+
+    /// Controls from a receiver sending its own input: where it comes in, and the answers it waits for
+    private func receiveDriving(_ control: InputControl) {
+        switch control {
+        case let .through(side):
+            drivenFrom = side
+        case let .enter(y, _, _):
+            guard acceptsRemote, InputPermissions.accessibility else { return refuseDriving() }
+            router.forgetPointer()
+            driven = true
+            returnGate.enter(edge: router.activeSeam == nil ? router.activeEdge : nil)
+            guard let y = y, let from = drivenFrom else { break }
+            if let s = router.activeSeam {
+                router.warp?(s.point(from == .left ? .left : .right, fraction: y))
+            } else if let g = router.activeEdge {
+                router.warp?(g.point(fraction: y))
+            }
+            drivenFrom = nil
+        case .keepalive:
+            // The receiver takes silence for a lost link and takes its input back
+            if driven { send(.inputControl, InputWire.encode(.keepalive)) }
+        case .leave, .release:
+            driven = false
+            drivenFrom = nil
+        default:
+            break
+        }
+    }
+
+    /// This Mac will not play the receiver's input: it takes it back, as from a receiver that refuses ours
+    private func refuseDriving() {
+        send(.inputControl, InputWire.encode(.leave(y: nil, reason: .timeout)))
+    }
+
+    private func playDriven(dx: Float, dy: Float) {
+        guard dx.isFinite, dy.isFinite, let p = CGEvent(source: nil)?.location else { return }
+        switch returnGate.move(dx: dx, dy: dy, at: p, held: player.isHoldingButton,
+                               seam: router.activeSeam, edge: router.activeEdge) {
+        case let .play(dx, dy):
+            player.play(.move(dx: dx, dy: dy))
+        case let .leave(side, y):
+            player.lift()
+            driven = false
+            os_log("%{public}@", log: InputSession.log, "receiver input back by its \(side) edge, y=\(y)")
+            send(.inputControl, InputWire.encode(.through(side)))
+            send(.inputControl, InputWire.encode(.leave(y: y, reason: .edge)))
+        }
     }
 
     /// Permissions given or taken away while it runs, or a screen change

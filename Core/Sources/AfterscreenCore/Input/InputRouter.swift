@@ -153,6 +153,13 @@ public final class InputRouter {
     }
     public var hotkey = InputHotkey.standard
     public var edge: InputEdge?
+    /// A receiver sharing its own input: its edges input leaves by in `.edge` mode, one or both sides.
+    /// Each needs a push, and the other Mac says with `through` which one the pointer comes back by
+    public var exits: [InputEdge] = []
+    /// The seam in force: between two displays, with the option on
+    public var activeSeam: InputSeam? { between }
+    /// The edge in force when not between
+    public var activeEdge: InputEdge? { mode == .edge && between == nil ? edge : nil }
     /// Where two of the sender's displays meet; used instead of `edge` while `InputOptionFlags.between` is set
     public var seam: InputSeam? {
         didSet {
@@ -218,6 +225,13 @@ public final class InputRouter {
 
     public init() {}
 
+    /// Something else moved this Mac's pointer, past the capture: where it was last seen says nothing of a crossing now
+    public func forgetPointer() {
+        lastLocal = nil
+        settling = 0
+        push = nil
+    }
+
     /// Presses remembered from before a switch that may have lost their ups
     public func forgetLocalPresses() { localButtons = [] }
 
@@ -259,6 +273,25 @@ public final class InputRouter {
         case let .button(b, down, _):
             if !down, withheldButtons.remove(b) != nil { return .swallow }
             if down { localButtons.insert(b) } else { localButtons.remove(b) }
+        case let .move(dx, dy) where mode == .edge && !exits.isEmpty:
+            if !edgeArmed, exits.allSatisfy({ $0.depth(at: location) > InputRouter.armDepth }) { edgeArmed = true }
+            guard edgeArmed, refusedTicks == 0, localButtons.isEmpty,
+                  let g = exits.first(where: { $0.isPushing(at: location, dx: dx, dy: dy) }) else {
+                // Along the edge keeps what was pushed
+                if dx != 0 { push = nil }
+                break
+            }
+            let along = CGFloat(g.side == .right ? dx : g.side == .left ? -dx : g.side == .bottom ? dy : -dy)
+            let total = (push?.way == g.side ? push?.total ?? 0 : 0) + min(InputSeam.step, max(0, along))
+            if total < InputSeam.resistance {
+                push = (g.side, total)
+                break
+            }
+            push = nil
+            crossed = g.side
+            sendControl?(.through(g.side))
+            enter(y: g.fraction(at: location), reason: .edge)
+            return .swallow
         case let .move(dx, _) where between != nil:
             guard let s = between else { break }
             if settling > 0 {
@@ -457,7 +490,13 @@ public final class InputRouter {
         lastLocal = nil
         settling = 0
         push = nil
-        if let s = between {
+        if !exits.isEmpty {
+            if let y = y, let g = exits.first(where: { $0.side == through ?? crossed }) ?? exits.first {
+                warp?(g.point(fraction: y))
+                // Back at a top or bottom edge, where it left: the push that brought it must not send it out again
+                if !g.side.runsVertically { edgeArmed = false }
+            }
+        } else if let s = between {
             if let y = y {
                 // Out by an edge of the receiver: onto the display on that side. Events still on their way from before
                 // the warp are passed over, or they read as a crossing back

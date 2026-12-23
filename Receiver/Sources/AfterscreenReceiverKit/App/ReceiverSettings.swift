@@ -48,6 +48,9 @@ public final class ReceiverSettings: ObservableObject {
         static let displayName = "displayName"
         static let matchPanelMode = "matchPanelMode"
         static let allowInput = "allowInput"
+        static let shareOwnInput = "shareOwnInput"
+        static let reverseOwnWheel = "reverseOwnWheel"
+        static let reverseOwnTrackpad = "reverseOwnTrackpad"
         static let reverseWheel = "reverseWheel"
         static let reverseTrackpad = "reverseTrackpad"
     }
@@ -64,6 +67,20 @@ public final class ReceiverSettings: ObservableObject {
     /// A trusted sender may play its keyboard and mouse here; off until switched on
     @Published public var allowInput: Bool {
         didSet { defaults.set(allowInput, forKey: Key.allowInput) }
+    }
+
+    /// This Mac's keyboard and mouse may go to a sender that accepts them; off until switched on
+    @Published public var shareOwnInput: Bool {
+        didSet { defaults.set(shareOwnInput, forKey: Key.shareOwnInput) }
+    }
+
+    /// Flips this Mac's mouse wheel on its way to a sender, for a scroll reverser on both Macs
+    @Published public var reverseOwnWheel: Bool {
+        didSet { defaults.set(reverseOwnWheel, forKey: Key.reverseOwnWheel) }
+    }
+    /// Flips this Mac's trackpad scrolling on its way to a sender
+    @Published public var reverseOwnTrackpad: Bool {
+        didSet { defaults.set(reverseOwnTrackpad, forKey: Key.reverseOwnTrackpad) }
     }
 
     /// Networks need a paired Mac; point-to-point cables never do
@@ -136,6 +153,9 @@ public final class ReceiverSettings: ObservableObject {
         display = defaults.string(forKey: Key.display).map { ChosenDisplay(key: $0, name: defaults.string(forKey: Key.displayName) ?? $0) }
         matchPanelMode = defaults.object(forKey: Key.matchPanelMode) as? Bool ?? true
         allowInput = defaults.bool(forKey: Key.allowInput)
+        shareOwnInput = defaults.bool(forKey: Key.shareOwnInput)
+        reverseOwnWheel = defaults.bool(forKey: Key.reverseOwnWheel)
+        reverseOwnTrackpad = defaults.bool(forKey: Key.reverseOwnTrackpad)
         reverseWheel = defaults.bool(forKey: Key.reverseWheel)
         reverseTrackpad = defaults.bool(forKey: Key.reverseTrackpad)
         if let id = defaults.string(forKey: Key.deviceID) {

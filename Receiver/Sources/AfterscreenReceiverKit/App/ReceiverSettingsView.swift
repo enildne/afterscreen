@@ -161,6 +161,17 @@ private struct InputPermission: View {
                             "두 Mac에 스크롤 반전 앱이 있으면 송신기에서 한 번, 여기서 한 번 뒤집혀 방향이 반대가 됩니다. \(ComputerName.current)에서 스크롤이 반대로 움직이면 켜세요."))
                     .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            if settings.allowInput {
+                Toggle(L10n.t("Control the sender with \(ComputerName.current)'s keyboard and mouse", "\(ComputerName.current)의 키보드·마우스로 송신기 조작"),
+                       isOn: $settings.shareOwnInput)
+                Text(L10n.t("For a Mac sender, which must accept them. Option+Z switches, and in the sender's edge mode so does pushing past this Mac's screen edge.",
+                            "Mac 송신기만 되고, 송신기에서 받기를 켜야 합니다. Option+Z로 전환하고, 송신기가 가장자리 방식이면 이 Mac의 화면 끝을 밀어도 넘어갑니다."))
+                    .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                if settings.shareOwnInput {
+                    Toggle(L10n.t("Reverse the mouse wheel sent to the sender", "송신기로 보내는 마우스 휠 방향 뒤집기"), isOn: $settings.reverseOwnWheel)
+                    Toggle(L10n.t("Reverse the trackpad scrolling sent to the sender", "송신기로 보내는 트랙패드 스크롤 방향 뒤집기"), isOn: $settings.reverseOwnTrackpad)
+                }
+            }
             Text(L10n.t("The sender chooses how input switches in its settings. Without the permission, or with this off, the sender cannot share its keyboard and mouse. The sender's hotkey, a click on the stream window and Return… in its menu bring input back.",
                         "입력 전환 방식은 송신기 설정에서 고릅니다. 이 설정을 끄거나 권한이 없으면 송신기가 키보드·마우스를 공유할 수 없습니다. 송신기의 단축키, 스트림 창 클릭, 창 메뉴의 되돌리기로 입력이 송신기로 돌아갑니다."))
                 .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)

@@ -92,7 +92,7 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
     private func updatePointer(_ lane: ReceiverLane) {
         // Over the window input was routed to, this Mac's pointer is gone: the sender's own shows there
         // Over every window while input is on another sender: the pointer would sit over the source's window
-        let routedHere = hubForwarding || pointerAway
+        let routedHere = hubForwarding || pointerAway || ownInput.away
         // The ring marks this Mac's pointer over every stream, whether or not that sender shares input
         lane.screen.pointerRing = true
         lane.screen.pointerHidden = routedHere
@@ -197,6 +197,33 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
         target.session?.sendInput(.keepalive)
     }
     private let pointer = PointerHider()
+    /// This Mac's own keyboard and mouse, sent to a sender
+    private let ownInput = OwnInput()
+
+    private func setUpOwnInput() {
+        ownInput.enabled = { [weak self] in self?.settings.shareOwnInput ?? false }
+        ownInput.busy = { [weak self] in self?.lanes.contains { $0.input.active } ?? false }
+        ownInput.target = { [weak self] in
+            guard let self = self else { return nil }
+            // The sender used last, else the first connected, that accepts input and shares its own
+            let candidates = [self.latestTarget()].compactMap { $0 } + self.connectedLanes
+            for lane in candidates {
+                guard let session = lane.session, session.trusted, session.peer?.remoteInput == true,
+                      ReceiverAppDelegate.answersOwnInput(session.peer), lane.input.mode != 0 else { continue }
+                return OwnInput.Target(session: session, mode: lane.input.mode, side: lane.input.side, flags: lane.input.flags)
+            }
+            return nil
+        }
+        ownInput.translate = { [weak self] event, session in
+            guard let self = self, case let .scroll(dx, dy, continuous) = event else { return event }
+            var s = InputInjector.scroll(dx: dx, dy: dy, continuous: continuous,
+                                         reversed: (self.settings.reverseOwnWheel, self.settings.reverseOwnTrackpad))
+            if ReceiverAppDelegate.hubFlipsVerticalScroll(session.peer) { s.dy = s.dy == Int32.min ? Int32.max : -s.dy }
+            return .scroll(dx: s.dx, dy: s.dy, continuous: continuous)
+        }
+        ownInput.onAway = { [weak self] _ in self?.updatePointer() }
+        ownInput.start()
+    }
     /// Input left this Mac for a sender (click, hotkey, edge): this Mac's pointer is hidden until its own mouse moves
     private var pointerAway = false { didSet { if pointerAway != oldValue { updatePointer() } } }
     private var mouseMonitors: [Any] = []
@@ -212,7 +239,7 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
 
     /// Hidden while this Mac's input is on another sender: its pointer would only wander
     private func updatePointer() {
-        pointer.set(hubForwarding || pointerAway)
+        pointer.set(hubForwarding || pointerAway || ownInput.away)
         for lane in activeLanes { updatePointer(lane) }
     }
     /// Lane indexes, the last used at the end: a sender connected, took this Mac's input, was clicked or routed to
@@ -236,6 +263,7 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
         // Default SIGTERM exits without applicationWillTerminate
         signal(SIGTERM, SIG_IGN)
         watchOwnMouse()
+        setUpOwnInput()
         let terminate = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
         terminate.setEventHandler { NSApp.terminate(nil) }
         terminate.resume()
@@ -305,6 +333,7 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
         input.onActive = { [weak self, weak lane] on in
             guard let self = self, let lane = lane else { return }
             lane.screen.inputHere = on
+            self.ownInput.refresh()
             // One keyboard and mouse: another sender's input is given back to it
             if on {
                 for other in self.lanes where other !== lane && other.input.active { other.input.returnToSender(reason: .menu) }
@@ -655,8 +684,9 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
                 lane.input.play(event)
             }
         }
-        session.onInputControl = { [weak self, weak lane] control in
+        session.onInputControl = { [weak self, weak lane, weak session] control in
             guard let self = self, let lane = lane else { return }
+            if let session = session { self.ownInput.receive(control, from: session) }
             if case .cycle = control {
                 // The sender's hotkey: routed away, play on this Mac again; on this Mac, on to the sender used last
                 if self.hubForwarding {
@@ -961,6 +991,12 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
     }
 
     /// Windows SendInput vertical is opposite Mac CGEvent for the same gesture (Hello.model / osVersion)
+    /// Whether a sender answers this Mac's keepalives while this Mac's own input is on it: only a Mac sender does,
+    /// and any other would lose the input after a few seconds. A Mac names its hardware model, as "Mac14,2" or "iMac19,1"
+    static func answersOwnInput(_ peer: Hello?) -> Bool {
+        peer?.model.range(of: "mac", options: .caseInsensitive) != nil
+    }
+
     private static func hubFlipsVerticalScroll(_ peer: Hello?) -> Bool {
         guard let peer else { return false }
         let hay = peer.model + "\0" + peer.osVersion

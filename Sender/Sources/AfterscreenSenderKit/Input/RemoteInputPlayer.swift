@@ -39,6 +39,8 @@ final class RemoteInputPlayer {
 
     var isHolding: Bool { !heldKeys.isEmpty || !heldButtons.isEmpty || modifiers != 0 }
 
+    var isHoldingButton: Bool { !heldButtons.isEmpty }
+
     /// The point itself inside a screen; else the nearest point of the nearest one
     static func clamp(_ p: CGPoint, to screens: [CGRect]) -> CGPoint {
         if screens.isEmpty || screens.contains(where: { $0.contains(p) }) { return p }
