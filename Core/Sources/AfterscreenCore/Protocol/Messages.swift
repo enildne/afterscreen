@@ -640,6 +640,8 @@ public enum InputControl: Equatable {
     /// Receiver → sender: 0 input plays on the receiver Mac, 1 routed to another sender (click target)
     /// When 1, the sender's next hotkey sends `cycle` (back to this Mac) instead of `release`
     case hub(UInt8)
+    /// Receiver → sender, right before a leave by the edge when `InputOptionFlags.between` is set: which edge, left or right
+    case through(InputSide)
 }
 
 /// Keyboard and mouse sharing, as inputEvent (0x2A) and inputControl (0x2B)
@@ -667,6 +669,8 @@ public enum InputControl: Equatable {
 ///                                                        sender → receiver, right after an enter by the hotkey, if its pointer is on the streamed display:
 ///                                                        0...1 across and down the stream's picture on the receiver;
 ///                                                        the sender may put its pointer there
+///       9 through  u8 side                               receiver → sender, right before a leave by the edge, when
+///                                                        flags bit 3 (8) was set: the receiver's edge it left by
 ///     side: the sender's edge input leaves by: 0 right, 1 left, 2 top, 3 bottom
 ///       it arrives at the receiver's opposite edge (right ↔ left), and leaves there to come back;
 ///       for top and bottom, at the receiver's same edge, and leaves by pushing out past it again
@@ -730,6 +734,7 @@ public enum InputWire {
             w.u8(6); w.f32(x); w.f32(y)
         case .cycle: w.u8(7)
         case let .hub(v): w.u8(8); w.u8(v)
+        case let .through(side): w.u8(9); w.u8(side.rawValue)
         }
         return w.data
     }
@@ -757,6 +762,10 @@ public enum InputWire {
             return .position(x: min(max(x, 0), 1), y: min(max(y, 0), 1))
         case 7: return .cycle
         case 8: return .hub(try r.u8())
+        case 9:
+            let raw = try r.u8()
+            guard let side = InputSide(rawValue: raw) else { throw FramingError.invalid("input side \(raw)") }
+            return .through(side)
         case let kind: throw FramingError.invalid("input control \(kind)")
         }
     }

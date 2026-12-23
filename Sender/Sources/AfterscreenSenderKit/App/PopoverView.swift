@@ -700,6 +700,11 @@ private struct InputSharingCard: View {
                         .fixedSize()
                     }
                 }
+                if settings.inputSharing == .edge {
+                    SwitchRow(title: L10n.t("\(receiver) between my displays", "\(receiver)을(를) 두 화면 사이에 두기"), isOn: $settings.inputBetween)
+                        .help(L10n.t("With two displays side by side on \(mac), \(receiver) acts as a monitor between them: crossing their border from either side reaches it, and its left and right edges lead back to the display on that side. Replaces the edge above. Both Macs need this version",
+                                     "\(mac)에 화면 두 개가 좌우로 붙어 있으면 \(receiver)가 그 사이의 모니터처럼 동작합니다. 두 화면의 경계를 어느 쪽에서 넘어도 \(receiver)로 가고, \(receiver)의 왼쪽·오른쪽 끝으로 나가면 그쪽 화면으로 돌아옵니다. 위의 가장자리 설정 대신 쓰이며, 두 Mac 모두 이 버전이어야 합니다"))
+                }
                 SwitchRow(title: L10n.t("Right/left edge in full screen", "전체 화면일 때 좌/우 가장자리"),
                           isOn: $settings.inputFullScreenEdge)
                     .disabled(settings.inputSharing == .off)

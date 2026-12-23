@@ -514,4 +514,128 @@ final class InputRouterTests: XCTestCase {
         r.returnToLocal(notify: true)
         XCTAssertEqual(r.handle(.move(dx: 5, dy: 0), at: CGPoint(x: 999, y: 200)), .swallow)
     }
+
+    /// Two displays side by side, the border at x = 1000, and the receiver between them
+    private func betweenRouter() -> InputRouter {
+        let r = router(.edge)
+        r.flags = InputOptionFlags.between
+        r.side = .bottom
+        r.seam = InputSeam(x: 1000, start: 0, length: 800)
+        controls = []
+        warps = []
+        return r
+    }
+
+    func testSeamIsTheBorderOfSideBySideDisplays() {
+        let ext = CGRect(x: -1920, y: -200, width: 1920, height: 1080), mac = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        XCTAssertEqual(InputSeam.find([mac, ext]), InputSeam(x: 0, start: 0, length: 880))
+        XCTAssertNil(InputSeam.find([mac]))
+        XCTAssertNil(InputSeam.find([mac, CGRect(x: 0, y: 900, width: 1440, height: 900)]), "stacked")
+    }
+
+    /// Pushes on against the seam from where the pointer is held until input goes over
+    @discardableResult
+    private func push(_ r: InputRouter, _ way: InputSide, dx: Float = 10, times: Int = 3) -> [InputRouter.Verdict] {
+        let right = way == .right
+        return (0..<times).map { _ in r.handle(.move(dx: right ? dx : -dx, dy: 0), at: CGPoint(x: right ? 1005 : 995, y: 400)) }
+    }
+
+    private func startAt(_ r: InputRouter, _ way: InputSide) {
+        _ = r.handle(.move(dx: 0, dy: 0), at: CGPoint(x: way == .right ? 990 : 1010, y: 400))
+    }
+
+    func testPushingThroughTheSeamEitherWayEntersFromThatSide() {
+        for (way, back) in [(InputSide.right, 998.0), (InputSide.left, 1001.0)] {
+            let r = betweenRouter()
+            startAt(r, way)
+            XCTAssertEqual(push(r, way, times: 2), [.swallow, .swallow])
+            XCTAssertEqual(r.place, .local, "held at the border")
+            XCTAssertEqual(warps.last, CGPoint(x: back, y: 400))
+            XCTAssertEqual(push(r, way, times: 1), [.swallow])
+            XCTAssertEqual(r.place, .remote)
+            XCTAssertEqual(controls, [.mode(1, side: way, flags: InputOptionFlags.between),
+                                      .enter(y: Float(400.0 / 799.0), reason: .edge, modifiers: 0)])
+        }
+    }
+
+    func testShakingAtTheSeamNeitherGoesInNorPast() {
+        let r = betweenRouter()
+        startAt(r, .right)
+        for _ in 0..<10 {
+            XCTAssertEqual(r.handle(.move(dx: 15, dy: 0), at: CGPoint(x: 1008, y: 400)), .swallow)
+            XCTAssertEqual(r.handle(.move(dx: -3, dy: 0), at: CGPoint(x: 995, y: 400)), .pass)
+        }
+        XCTAssertEqual(r.place, .local)
+        XCTAssertTrue(warps.allSatisfy { $0.x == 998 }, "never past the border")
+    }
+
+    func testSmallMovesAgainstTheSeamAddUp() {
+        let r = betweenRouter()
+        startAt(r, .right)
+        _ = r.handle(.move(dx: 12, dy: 0), at: CGPoint(x: 1002, y: 400))
+        for _ in 0..<20 where r.place == .local { _ = r.handle(.move(dx: 1, dy: 0), at: CGPoint(x: 999, y: 400)) }
+        XCTAssertEqual(r.place, .remote)
+    }
+
+    func testMovingWithinADisplayOrPushingTheOuterEdgeStaysHere() {
+        let r = betweenRouter()
+        for x in [1200.0, 1300.0, 1439.0, 1439.0] {
+            XCTAssertEqual(r.handle(.move(dx: 40, dy: 40), at: CGPoint(x: x, y: 799)), .pass)
+        }
+        XCTAssertEqual(r.place, .local)
+    }
+
+    func testLeavingByEitherEdgeComesBackOnThatDisplay() {
+        for (edge, x) in [(InputSide.left, 998.0), (InputSide.right, 1001.0)] {
+            let r = betweenRouter()
+            startAt(r, .right)
+            push(r, .right)
+            warps = []
+            r.receive(.through(edge))
+            r.receive(.leave(y: 0.5, reason: .edge))
+            XCTAssertEqual(r.place, .local)
+            XCTAssertEqual(warps, [CGPoint(x: x, y: 399.5)])
+        }
+    }
+
+    func testComingBackByAnEdgeDoesNotBounce() {
+        let r = betweenRouter()
+        startAt(r, .left)
+        push(r, .left)
+        r.receive(.through(.right))
+        r.receive(.leave(y: 0.5, reason: .edge))
+        // As seen on a Mac: a move made before the warp still says where the pointer waited, or far off it
+        for (x, dx) in [(998.0, Float(10)), (1001.0, 12), (500.0, 10)] {
+            XCTAssertEqual(r.handle(.move(dx: dx, dy: 0), at: CGPoint(x: x, y: 400)), .pass)
+        }
+        XCTAssertEqual(r.place, .local)
+        // Straight back needs only the push, no wait
+        push(r, .left)
+        XCTAssertEqual(r.place, .remote)
+    }
+
+    func testHotkeyReturnBetweenNeverPassesTheReceiver() {
+        let r = betweenRouter()
+        startAt(r, .right)
+        push(r, .right)
+        _ = r.handle(key(0x1D, true, flags: optionDown), at: CGPoint(x: 998, y: 400))
+        XCTAssertEqual(r.place, .local)
+        XCTAssertEqual(r.handle(.move(dx: 3, dy: 0), at: CGPoint(x: 1002, y: 400)), .swallow)
+        XCTAssertEqual(r.place, .local)
+        push(r, .right)
+        XCTAssertEqual(r.place, .remote)
+    }
+
+    func testWithoutASeamTheChosenEdgeIsUsed() {
+        let r = router(.edge)
+        r.flags = InputOptionFlags.between
+        XCTAssertEqual(controls.last, .mode(1, side: .right, flags: 0), "not between: the receiver is not told so")
+        XCTAssertEqual(r.handle(.move(dx: 5, dy: 0), at: CGPoint(x: 999, y: 200)), .swallow)
+    }
+
+    func testThroughRoundTrips() throws {
+        for side in InputSide.allCases {
+            XCTAssertEqual(try InputWire.decodeControl(InputWire.encode(.through(side))), .through(side))
+        }
+    }
 }

@@ -131,9 +131,11 @@ public final class AppModel: ObservableObject {
             .sink { [weak self] mode, key, side in self?.session?.setInput(mode: mode, hotkey: key, side: side) }.store(in: &cancellables)
         settings.$inputFullScreenEdge.combineLatest(settings.$inputFullScreenSide).dropFirst()
             .sink { [weak self] on, side in self?.session?.setInputFullScreenEdge(on, side: side) }.store(in: &cancellables)
-        settings.$inputNotice.combineLatest(settings.$inputRaiseStream).dropFirst()
+        settings.$inputNotice.combineLatest(settings.$inputRaiseStream, settings.$inputBetween).dropFirst()
             // The values it sends: a @Published property still holds the old one when its publisher fires
-            .sink { [weak self] notice, raise in self?.session?.setInputFlags(SenderSettings.inputFlags(notice: notice, raise: raise)) }
+            .sink { [weak self] notice, raise, between in
+                self?.session?.setInputFlags(SenderSettings.inputFlags(notice: notice, raise: raise, between: between))
+            }
             .store(in: &cancellables)
         settings.$remoteInput.dropFirst().sink { [weak self] on in self?.session?.setAcceptsRemoteInput(on) }.store(in: &cancellables)
         settings.$sound.dropFirst().sink { [weak self] on in self?.session?.setSound(on) }.store(in: &cancellables)

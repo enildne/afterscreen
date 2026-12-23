@@ -85,6 +85,29 @@ final class InputInjectorTests: XCTestCase {
         XCTAssertEqual(states(), [true, false])
     }
 
+    func testBetweenTwoDisplaysBothSideEdgesLeaveAndSayWhich() {
+        for (edge, dx) in [(InputSide.left, Float(-4000)), (InputSide.right, Float(4000))] {
+            let (i, sent, _) = injector(allowed: true)
+            i.edgeReturnAllowed = { false }
+            i.control(.mode(1, side: .right, flags: InputOptionFlags.between))
+            i.control(.enter(y: 0.5, reason: .edge, modifiers: 0))
+            // Across to the edge, then past it
+            // It came in at the left edge; the right one it has to reach first
+            if edge == .right { i.play(.move(dx: dx, dy: 0)) }
+            // At the edge: two pushes and a move back stay, three pushes in a row leave
+            i.play(.move(dx: dx, dy: 0))
+            i.play(.move(dx: dx, dy: 0))
+            i.play(.move(dx: -dx / 4000, dy: 0))
+            i.play(.move(dx: dx, dy: 0))
+            i.play(.move(dx: dx, dy: 0))
+            XCTAssertTrue(i.active, "a shake at the edge stays")
+            i.play(.move(dx: dx, dy: 0))
+            XCTAssertFalse(i.active)
+            XCTAssertEqual(sent().first, .through(edge))
+            guard case .leave(_?, .edge)? = sent().last else { return XCTFail("no leave: \(sent())") }
+        }
+    }
+
     func testEdgeModeStaysWhileTheStreamIsOnAnotherSpace() {
         var shown = false
         let (i, sent, _) = injector(allowed: true)

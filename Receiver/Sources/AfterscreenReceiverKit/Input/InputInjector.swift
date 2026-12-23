@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import AfterscreenCore
+import os
 
 /// Where the sender's pointer is on this Mac's screens
 /// Quartz coordinates: top left origin, points
@@ -123,7 +124,14 @@ final class InputInjector {
     var warp: (CGPoint) -> Void = { CGWarpMouseCursorPosition($0) }
     var emit: (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }
 
+    private static let log = OSLog(subsystem: "io.github.lakystars.afterscreen.receiver", category: "input")
+    private func note(_ text: String) { os_log("%{public}@", log: InputInjector.log, text) }
+    /// The first moves after input arrives, to see which way it came in
+    private var movesToNote = 0
+
     private var position = CGPoint.zero
+    /// Between two of the sender's displays: the push against a side edge so far
+    private var push: (edge: InputSide, total: CGFloat)?
     /// Pushing out past the edge returns input; not until the pointer has left the edge it came in by
     private var armed = true
     private var heldKeys: Set<UInt16> = []
@@ -185,7 +193,7 @@ final class InputInjector {
         case .position:
             // The hotkey brought input: this Mac's pointer stays where it was; the sender's place on the picture is not copied
             awaitingPosition = false
-        case .leave, .cycle, .hub:
+        case .leave, .cycle, .hub, .through:
             break
         }
     }
@@ -206,6 +214,9 @@ final class InputInjector {
         armed = side.runsVertically
         modifiers = 0
         lastHeard = ProcessInfo.processInfo.systemUptime
+        movesToNote = 3
+        push = nil
+        note("enter: side=\(side) flags=\(flags) y=\(String(describing: y)) at=\(position) wasActive=\(active)")
         guard !active else { return }
         active = true
         let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.watch() }
@@ -236,6 +247,7 @@ final class InputInjector {
     }
 
     private func giveBack(y: Float?, reason: InputControl.Reason) {
+        note("give back: reason=\(reason) y=\(String(describing: y)) at=\(position)")
         // A click: where it was, for the sender to put its pointer there
         let click = reason == .click ? (CGEvent(source: nil)?.location ?? position) : nil
         deactivate()
@@ -247,6 +259,7 @@ final class InputInjector {
     /// Lifts every key and button held; the session ending, or the sender's release
     func deactivate() {
         guard active else { return }
+        note("input off at=\(position)")
         liftAll()
         active = false
         awaitingPosition = false
@@ -273,7 +286,30 @@ final class InputInjector {
         case let .move(dx, dy):
             guard dx.isFinite, dy.isFinite else { return }
             let all = screens()
-            if mode == 1, armed, edgeReturnAllowed?() ?? true, let y = InputGeometry.exit(side.arrival, from: position, dx: CGFloat(dx), dy: CGFloat(dy), screens: all) {
+            if movesToNote > 0 {
+                movesToNote -= 1
+                note("move dx=\(dx) dy=\(dy) from=\(position) pointer=\(String(describing: CGEvent(source: nil)?.location))")
+            }
+            if mode == 1, flags & InputOptionFlags.between != 0 {
+                // Between two of the sender's displays: out by either side edge. It is a monitor among them then,
+                // whatever Space this Mac shows
+                // Out once pushed far enough, as into it: a shake at the edge stays here
+                var pushed: (edge: InputSide, total: CGFloat)?
+                for edge in [InputSide.left, .right] {
+                    if let y = InputGeometry.exit(edge, from: position, dx: CGFloat(dx), dy: CGFloat(dy), screens: all) {
+                        let along = CGFloat(edge == .right ? dx : -dx)
+                        let total = (push?.edge == edge ? push?.total ?? 0 : 0) + min(InputSeam.step, along)
+                        if total >= InputSeam.resistance {
+                            push = nil
+                            sendControl?(.through(edge))
+                            return giveBack(y: y, reason: .edge)
+                        }
+                        pushed = (edge, total)
+                    }
+                }
+                // Up or down along the edge keeps what was pushed
+                if pushed != nil || dx != 0 { push = pushed }
+            } else if mode == 1, armed, edgeReturnAllowed?() ?? true, let y = InputGeometry.exit(side.arrival, from: position, dx: CGFloat(dx), dy: CGFloat(dy), screens: all) {
                 return giveBack(y: y, reason: .edge)
             }
             position = InputGeometry.clamp(CGPoint(x: position.x + CGFloat(dx), y: position.y + CGFloat(dy)), to: all)

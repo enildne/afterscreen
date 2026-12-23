@@ -165,6 +165,7 @@ public final class SenderSettings: ObservableObject {
         static let endPower = "endPower"
         static let inputSharing = "inputSharing"
         static let inputSide = "inputSide"
+        static let inputBetween = "inputBetween"
         static let inputFullScreenEdge = "inputFullScreenEdge"
         static let inputNotice = "inputNotice"
         static let remoteInput = "remoteInput"
@@ -265,13 +266,17 @@ public final class SenderSettings: ObservableObject {
     @Published public var remoteInput: Bool {
         didSet { defaults.set(remoteInput, forKey: Key.remoteInput) }
     }
+    /// The receiver sits between two of this Mac's side by side displays
+    @Published public var inputBetween: Bool {
+        didSet { defaults.set(inputBetween, forKey: Key.inputBetween) }
+    }
     @Published public var inputRaiseStream: Bool {
         didSet { defaults.set(inputRaiseStream, forKey: Key.inputRaiseStream) }
     }
     /// `InputOptionFlags` for the receiver
-    public var inputFlags: UInt8 { SenderSettings.inputFlags(notice: inputNotice, raise: inputRaiseStream) }
-    public static func inputFlags(notice: Bool, raise: Bool) -> UInt8 {
-        (notice ? InputOptionFlags.notice : 0) | (raise ? InputOptionFlags.raise : 0)
+    public var inputFlags: UInt8 { SenderSettings.inputFlags(notice: inputNotice, raise: inputRaiseStream, between: inputBetween) }
+    public static func inputFlags(notice: Bool, raise: Bool, between: Bool = false) -> UInt8 {
+        (notice ? InputOptionFlags.notice : 0) | (raise ? InputOptionFlags.raise : 0) | (between ? InputOptionFlags.between : 0)
     }
     /// Right or left
     @Published public var inputFullScreenSide: InputSide {
@@ -354,6 +359,7 @@ public final class SenderSettings: ObservableObject {
         inputNotice = defaults.bool(forKey: Key.inputNotice)
         remoteInput = defaults.bool(forKey: Key.remoteInput) || ProcessInfo.processInfo.environment["AFTERSCREEN_REMOTE_INPUT"] == "1"
         inputRaiseStream = defaults.bool(forKey: Key.inputRaiseStream)
+        inputBetween = defaults.bool(forKey: Key.inputBetween)
         inputFullScreenSide = ((defaults.object(forKey: Key.inputFullScreenSide) as? Int).flatMap { UInt8(exactly: $0) }.flatMap(InputSide.init(rawValue:)) ?? .right).leftOrRight
         if let usage = (defaults.object(forKey: Key.inputHotkeyUsage) as? Int).flatMap({ UInt16(exactly: $0) }), usage != 0,
            let modifiers = (defaults.object(forKey: Key.inputHotkeyModifiers) as? Int).flatMap({ UInt8(exactly: $0) }) {

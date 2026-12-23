@@ -1,6 +1,7 @@
 import CoreGraphics
 import CryptoKit
 import Foundation
+import os
 import AfterscreenCore
 
 /// Why input sharing is not running
@@ -40,6 +41,7 @@ final class InputSession {
     }
     var onStatus: ((InputStatus) -> Void)?
 
+    private static let log = OSLog(subsystem: "io.github.lakystars.afterscreen.sender", category: "input")
     let router = InputRouter()
     private let capture: InputCapturing = {
         let c = InputCapture(ignoring: [RemoteInputPlayer.marker])
@@ -73,7 +75,13 @@ final class InputSession {
         router.mode = mode
         router.sendEvent = { [weak self] in self?.send(.inputEvent, InputWire.encode($0)) }
         router.sendControl = { [weak self] in self?.send(.inputControl, InputWire.encode($0)) }
-        router.warp = { CGWarpMouseCursorPosition($0) }
+        // A warp makes the system hold this Mac's mouse events back for a quarter of a second, which stops a push
+        // dead at the border it crossed; associating again ends that
+        router.warp = {
+            CGWarpMouseCursorPosition($0)
+            CGAssociateMouseAndMouseCursorPosition(1)
+        }
+        router.log = { os_log("%{public}@", log: InputSession.log, $0) }
         router.streamArea = { [weak self] in self?.virtualDisplays().first.map { CGDisplayBounds($0) } }
         router.onPlace = { [weak self] place in
             // Holding back mouse events does not stop the pointer: the system moves it from the raw device
@@ -81,6 +89,7 @@ final class InputSession {
             CGAssociateMouseAndMouseCursorPosition(place == .local ? 1 : 0)
             // Where the pointer stays: put back after every move, in case dissociating is not enough
             self?.pinned = place == .remote ? CGEvent(source: nil)?.location : nil
+            os_log("%{public}@", log: InputSession.log, "place=\(place) pointer=\(String(describing: CGEvent(source: nil)?.location))")
             self?.refresh()
         }
         capture.handler = { [weak self] event, location in
@@ -196,6 +205,7 @@ final class InputSession {
         guard CGGetActiveDisplayList(16, &ids, &count) == .success else { return }
         let virtual = Set(virtualDisplays())
         let all = ids.prefix(Int(count))
+        router.seam = InputSeam.find(all.filter { !virtual.contains($0) }.map { CGDisplayBounds($0) })
         router.edge = InputEdge.at(router.side, physical: all.filter { !virtual.contains($0) }.map { CGDisplayBounds($0) },
                                    virtual: all.filter { virtual.contains($0) }.map { CGDisplayBounds($0) })
     }

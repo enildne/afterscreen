@@ -13,6 +13,8 @@ public enum InputOptionFlags {
     public static let raise: UInt8 = 2
     /// The receiver answers a release with where its pointer was
     public static let pointer: UInt8 = 4
+    /// The receiver sits between two of the sender's displays: input leaves it by its left or right edge, and it says which
+    public static let between: UInt8 = 8
 }
 
 /// How the sender's keyboard and mouse reach the receiver
@@ -151,6 +153,24 @@ public final class InputRouter {
     }
     public var hotkey = InputHotkey.standard
     public var edge: InputEdge?
+    /// Where two of the sender's displays meet; used instead of `edge` while `InputOptionFlags.between` is set
+    public var seam: InputSeam? {
+        didSet {
+            if (seam == nil) != (oldValue == nil), available { announce() }
+        }
+    }
+    private var between: InputSeam? { mode == .edge && flags & InputOptionFlags.between != 0 ? seam : nil }
+    /// Where the pointer last was here, to see it cross the seam
+    private var lastLocal: CGPoint?
+    /// Which way it crossed, and which edge of the receiver it then left by
+    private var crossed: InputSide?
+    private var through: InputSide?
+    /// Moves still to pass over after the pointer was put back by the seam
+    private var settling = 0
+    /// Events made before the warp still carry where the pointer waited, and read as a crossing back
+    static let settleMoves = 3
+    /// The push against the seam so far, and which way; the pointer is held at the border until it is enough
+    private var push: (way: InputSide, total: CGFloat)?
     /// Receiver routed input to another sender; the next hotkey asks for this Mac again (`cycle`)
     private var hubAway = false
     /// A receiver that plays input, over a live channel
@@ -169,6 +189,8 @@ public final class InputRouter {
     /// Ticks left in which the receiver's pointer position may still arrive after a hotkey or click return
     private var positionWait = 0
     public var onPlace: ((Place) -> Void)?
+    /// Each switch, and why one did not happen; never a key
+    public var log: ((String) -> Void)?
 
     /// Downs sent over; their ups follow
     private var heldKeys: Set<UInt16> = []
@@ -237,6 +259,48 @@ public final class InputRouter {
         case let .button(b, down, _):
             if !down, withheldButtons.remove(b) != nil { return .swallow }
             if down { localButtons.insert(b) } else { localButtons.remove(b) }
+        case let .move(dx, _) where between != nil:
+            guard let s = between else { break }
+            if settling > 0 {
+                settling -= 1
+                break
+            }
+            let last = lastLocal
+            lastLocal = location
+            guard refusedTicks == 0, localButtons.isEmpty, let from = last else {
+                push = nil
+                break
+            }
+            let crossing = s.crossing(from: from, to: location)
+            // Held at the border: a move that does not reach over it still pushes
+            guard let way = crossing ?? push?.way else { break }
+            let along = CGFloat(way == .right ? dx : -dx)
+            let atBorder = way == .right ? s.x - location.x <= 4 : location.x - s.x <= 4
+            guard crossing != nil || (along >= 0 && atBorder) else {
+                push = nil
+                break
+            }
+            let total = (push?.way == way ? push?.total ?? 0 : 0) + min(InputSeam.step, max(0, along))
+            let y = s.fraction(at: location)
+            // The pointer may be over the border already: it waits on the display it came from
+            let back = CGPoint(x: s.point(way == .right ? .left : .right, fraction: y).x, y: location.y)
+            if total < InputSeam.resistance {
+                push = (way, total)
+                if crossing != nil {
+                    warp?(back)
+                    lastLocal = back
+                }
+                return .swallow
+            }
+            push = nil
+            log?("seam crossed \(way): \(from) -> \(location) dx=\(dx)")
+            warp?(back)
+            lastLocal = back
+            crossed = way
+            // The edge of the receiver it comes in by
+            sendControl?(.mode(mode.wire, side: way, flags: flags))
+            enter(y: y, reason: .edge)
+            return .swallow
         case let .move(dx, dy):
             if !edgeArmed, let g = edge, g.side == side, g.depth(at: location) > InputRouter.armDepth { edgeArmed = true }
             guard mode == .edge, edgeArmed, refusedTicks == 0, let g = edge, g.side == side, localButtons.isEmpty,
@@ -276,6 +340,8 @@ public final class InputRouter {
                     // The pointer waited at the edge it went out by: a nudge outward would send input out again at
                     // once, so it must move inward first, as after a click
                     edgeArmed = false
+                    // Where the pointer waited, so that crossing the seam from there is seen
+                    lastLocal = location
                 }
                 return .swallow
             }
@@ -311,7 +377,10 @@ public final class InputRouter {
         switch control {
         case .keepalive:
             silentTicks = 0
+        case let .through(side):
+            through = side
         case let .leave(y, reason):
+            log?("leave from receiver: reason=\(reason) y=\(String(describing: y)) through=\(String(describing: through)) after=\(ticksSinceEnter)s")
             // Sent back at once: the receiver refuses; the edge rests a while
             if reason == .timeout, ticksSinceEnter <= 1 { refusedTicks = InputRouter.refusalPause }
             hubAway = false
@@ -338,22 +407,27 @@ public final class InputRouter {
         }
         ticksSinceEnter += 1
         silentTicks += 1
+        if silentTicks > InputRouter.silenceLimit { log?("receiver silent, taking input back") }
         if silentTicks > InputRouter.silenceLimit { return returnToLocal(notify: true) }
         sendControl?(.keepalive)
     }
 
     private func announce() {
-        sendControl?(.mode(mode.wire, side: side, flags: flags))
+        // Between two displays the receiver's side edges count, whatever edge is chosen; without a seam, not between
+        if between != nil { sendControl?(.mode(mode.wire, side: .right, flags: flags)) }
+        else { sendControl?(.mode(mode.wire, side: side, flags: flags & ~InputOptionFlags.between)) }
     }
 
     private func enter(y: Float?, reason: InputControl.Reason) {
         place = .remote
         hubAway = false
+        through = nil
         silentTicks = 0
         ticksSinceEnter = 0
         heldKeys = []
         heldButtons = []
         hiddenModifiers = lastModifiers & InputModifiers.chord
+        log?("enter: reason=\(reason) y=\(String(describing: y))")
         sendControl?(.enter(y: y, reason: reason, modifiers: 0))
         onPlace?(.remote)
     }
@@ -380,10 +454,25 @@ public final class InputRouter {
         heldButtons = []
         localButtons = []
         if notify { sendControl?(.release) }
-        if let y = y, let g = edge {
+        lastLocal = nil
+        settling = 0
+        push = nil
+        if let s = between {
+            if let y = y {
+                // Out by an edge of the receiver: onto the display on that side. Events still on their way from before
+                // the warp are passed over, or they read as a crossing back
+                let p = s.point(through ?? (crossed == .right ? .left : .right), fraction: y)
+                warp?(p)
+                lastLocal = p
+                settling = InputRouter.settleMoves
+            }
+        } else if let y = y, let g = edge {
             edgeArmed = false
             warp?(g.point(fraction: y))
         }
+        crossed = nil
+        through = nil
+        log?("back here: notify=\(notify) y=\(String(describing: y)) warped=\(String(describing: lastLocal))")
         onPlace?(.local)
     }
 }

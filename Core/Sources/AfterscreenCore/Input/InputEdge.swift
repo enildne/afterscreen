@@ -147,3 +147,51 @@ public struct InputEdge: Equatable {
         }
     }
 }
+
+/// The border between two of the sender's displays that sit side by side, for a receiver placed between them
+/// Points, top left origin
+public struct InputSeam: Equatable {
+    /// Points of push against a border before the pointer goes over; a move back starts it again
+    public static let resistance: CGFloat = 30
+    /// The most one move adds, so that a single jerk of a shaken mouse does not go over
+    public static let step: CGFloat = 12
+    public var x: CGFloat
+    /// Where both displays run along it, and how long
+    public var start: CGFloat
+    public var length: CGFloat
+
+    public init(x: CGFloat, start: CGFloat, length: CGFloat) {
+        self.x = x
+        self.start = start
+        self.length = length
+    }
+
+    /// The leftmost border two of `screens` share; nil when none sit side by side
+    public static func find(_ screens: [CGRect]) -> InputSeam? {
+        var found: InputSeam?
+        for a in screens {
+            for b in screens where abs(b.minX - a.maxX) < 1 {
+                let top = max(a.minY, b.minY), bottom = min(a.maxY, b.maxY)
+                guard bottom - top > 0, a.maxX < found?.x ?? .infinity else { continue }
+                found = InputSeam(x: a.maxX, start: top, length: bottom - top)
+            }
+        }
+        return found
+    }
+
+    /// The edge a move from `last` to `p` left its display by: `.right` going over to the right, `.left` to the left
+    public func crossing(from last: CGPoint, to p: CGPoint) -> InputSide? {
+        guard p.y >= start, p.y < start + length else { return nil }
+        // By where the pointer is, not the move's delta: a shaken mouse's delta can point the other way
+        if last.x < x, p.x >= x { return .right }
+        if last.x >= x, p.x < x { return .left }
+        return nil
+    }
+
+    public func fraction(at p: CGPoint) -> Float { Float(min(1, max(0, (p.y - start) / max(1, length - 1)))) }
+
+    /// Just inside the display on `side` of the border, `fraction` of the way down it
+    public func point(_ side: InputSide, fraction: Float) -> CGPoint {
+        CGPoint(x: side == .left ? x - 2 : x + 1, y: start + CGFloat(min(1, max(0, fraction))) * (length - 1))
+    }
+}
