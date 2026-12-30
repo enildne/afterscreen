@@ -222,12 +222,202 @@ public class InputSessionTests
         Assert.False(capture.IsRunning);
     }
 
+    /// <summary>A session on a proven channel, and the receiver's side of its signing.</summary>
+    private sealed record Driven(FakeReceiver Fake, Connection Main, Connection Channel, InputSession Session, FakeCapture Capture,
+        FakeRemote Remote, InputAuth.Sealer Sealer) : IDisposable
+    {
+        public void Control(InputControl c) =>
+            Session.Receive(new Message(MessageType.InputControl, 0, Sealer.Seal(MessageType.InputControl, InputWire.Encode(c))!));
+
+        public void Event(InputEvent e) =>
+            Session.Receive(new Message(MessageType.InputEvent, 0, Sealer.Seal(MessageType.InputEvent, InputWire.Encode(e))!));
+
+        public void Dispose()
+        {
+            Session.Dispose();
+            Channel.Dispose();
+            Main.Dispose();
+            Fake.Dispose();
+        }
+    }
+
+    private static async Task<Driven> Drive(bool accepts, RectangleF? stream = null)
+    {
+        var fake = new FakeReceiver { OpenAdmission = true, OffersInput = true };
+        fake.Start();
+        var (main, welcome) = await Admit(fake);
+        var hello = SenderSession.ChannelHelloFor(welcome, new MemoryPairingStore(), welcome.ChannelToken, out var key);
+        var capture = new FakeCapture();
+        var remote = new FakeRemote();
+        var session = new InputSession(InputSharingMode.Edge, InputHotkey.Standard, InputSide.Right, 0,
+            receiverPlays: true, () => stream, capture, remote)
+        {
+            AcceptRemoteInput = accepts,
+        };
+        // The fake's own answers are not passed on: the test speaks for the receiver, with its own counter
+        var channel = OpenChannel(fake, hello);
+        session.Key = key;
+        session.Link = channel;
+        session.Start();
+        Assert.True(await WaitFor(() => fake.ChannelProofs == 1 && capture.IsRunning));
+        return new Driven(fake, main, channel, session, capture, remote,
+            new InputAuth.Sealer(key!, InputAuth.Direction.ReceiverToSender));
+    }
+
+    private static IEnumerable<InputControl.Leave> Leaves(Driven d) => d.Fake.InputControls.OfType<InputControl.Leave>();
+
+    [Fact]
+    public async Task AnEnterIsRefusedWhenThisPcDoesNotTakeTheReceiversInput()
+    {
+        using var d = await Drive(accepts: false);
+        d.Control(new InputControl.Enter(0.5f, InputControl.Reason.Hotkey, 0));
+        Assert.True(await WaitFor(() => Leaves(d).Any()));
+        Assert.Equal(new InputControl.Leave(null, InputControl.Reason.Timeout), Leaves(d).Single());
+        d.Event(new InputEvent.Move(1, 1));
+        Assert.Empty(d.Remote.Played);
+        Assert.True(d.Capture.IsRunning);
+    }
+
+    [Fact]
+    public async Task AnEnterWhileNothingCanBePlayedIsRefusedAndLaterMovesDoNotUnhook()
+    {
+        using var d = await Drive(accepts: true);
+        d.Remote.CanPlay = false;
+        d.Control(new InputControl.Enter(null, InputControl.Reason.Hotkey, 0));
+        Assert.True(await WaitFor(() => Leaves(d).Any()));
+        d.Event(new InputEvent.Move(1, 1));
+        Assert.Empty(d.Remote.Played);
+        Assert.True(d.Capture.IsRunning);
+    }
+
+    [Fact]
+    public async Task AKeepaliveIsAnsweredOnlyWhileTheReceiverDrives()
+    {
+        using var d = await Drive(accepts: true);
+        d.Session.MovePointer = _ => { };
+        d.Control(new InputControl.Keepalive());
+        d.Control(new InputControl.Enter(null, InputControl.Reason.Hotkey, 0));
+        d.Control(new InputControl.Keepalive());
+        Assert.True(await WaitFor(() => d.Fake.InputControls.Count(c => c is InputControl.Keepalive) == 1));
+        d.Control(new InputControl.Release());
+        d.Control(new InputControl.Keepalive());
+        await Task.Delay(200);
+        Assert.Equal(1, d.Fake.InputControls.Count(c => c is InputControl.Keepalive));
+        Assert.Empty(Leaves(d));
+    }
+
+    [Fact]
+    public async Task APushAtTheEdgeGivesTheReceiverItsInputBack()
+    {
+        using var d = await Drive(accepts: true);
+        var at = PointF.Empty;
+        d.Session.MovePointer = p => at = p;
+        d.Session.PointerPosition = () => at;
+        d.Control(new InputControl.Enter(0.5f, InputControl.Reason.Hotkey, 0));
+        var edge = d.Session.ActiveEdge!;
+        Assert.Equal(edge.Point(0.5f), at);                       // came in by the edge it leaves by
+        at = new PointF(edge.Line - 1, at.Y);                     // and the pointer is at it
+        for (var i = 0; i < 3; i++) d.Event(new InputEvent.Move(20, 0));
+        Assert.Equal(2, d.Remote.Played.Count);                   // 12 a move at most: the third reaches 30
+        Assert.Equal(1, d.Remote.LiftCount);
+        Assert.True(await WaitFor(() => Leaves(d).Any()));
+        var leave = Leaves(d).Single();
+        Assert.Equal(InputControl.Reason.Edge, leave.Why);
+        Assert.Equal(edge.Fraction(at), leave.Y!.Value, 3);
+        Assert.True(d.Capture.IsRunning);
+        d.Event(new InputEvent.Move(20, 0));                      // still on its way from the receiver
+        Assert.Equal(2, d.Remote.Played.Count);
+        Assert.True(d.Capture.IsRunning);
+    }
+
+    [Fact]
+    public async Task APositionPutsThePointerOnTheStreamedMonitorOnlyWhileTheReceiverDrives()
+    {
+        using var d = await Drive(accepts: true, new RectangleF(100, 200, 1000, 500));
+        var moved = new List<PointF>();
+        d.Session.MovePointer = moved.Add;
+        d.Control(new InputControl.Enter(null, InputControl.Reason.Click, 0));
+        d.Control(new InputControl.Position(0.25f, 0.5f));
+        Assert.Equal(new PointF(350, 450), Assert.Single(moved));
+        d.Control(new InputControl.Release());
+        d.Session.AcceptRemoteInput = false;
+        d.Control(new InputControl.Position(0.5f, 0.5f));
+        Assert.Single(moved);
+    }
+
+    [Fact]
+    public async Task TheHubsInputPlaysAfterTheReceiversOwnWasSentBack()
+    {
+        using var d = await Drive(accepts: true);
+        var now = 10_000L;
+        d.Session.Now = () => now;
+        var at = PointF.Empty;
+        d.Session.MovePointer = p => at = p;
+        d.Session.PointerPosition = () => at;
+        d.Control(new InputControl.Enter(0.5f, InputControl.Reason.Hotkey, 0));
+        at = new PointF(d.Session.ActiveEdge!.Line - 1, at.Y);
+        for (var i = 0; i < 3; i++) d.Event(new InputEvent.Move(20, 0));
+        var played = d.Remote.Played.Count;
+
+        d.Event(new InputEvent.Button(0, true, 1));              // late: not played
+        Assert.Equal(played, d.Remote.Played.Count);
+        now += 1100;
+        d.Event(new InputEvent.Button(0, true, 1));              // the hub sends no enter
+        Assert.Equal(played + 1, d.Remote.Played.Count);
+    }
+
+    [Fact]
+    public async Task APositionEndsTheWaitForLateEvents()
+    {
+        using var d = await Drive(accepts: true);
+        d.Session.Now = () => 10_000;
+        d.Remote.CanPlay = false;
+        d.Control(new InputControl.Enter(null, InputControl.Reason.Hotkey, 0));
+        d.Event(new InputEvent.Move(1, 1));
+        Assert.Empty(d.Remote.Played);
+        d.Control(new InputControl.Position(0.5f, 0.5f));
+        d.Event(new InputEvent.Move(1, 1));
+        Assert.Single(d.Remote.Played);
+    }
+
+    [Fact]
+    public async Task AReceiverGoneQuietHoldsNothingHere()
+    {
+        using var d = await Drive(accepts: true);
+        var now = 10_000L;
+        d.Session.Now = () => now;
+        d.Session.MovePointer = _ => { };
+        d.Control(new InputControl.Enter(null, InputControl.Reason.Hotkey, 0));
+        d.Event(new InputEvent.Button(0, true, 1));
+        now += 4000;
+        d.Session.OnTick();
+        Assert.Equal(0, d.Remote.LiftCount);
+        now += 1000;
+        d.Session.OnTick();
+        Assert.Equal(1, d.Remote.LiftCount);
+        Assert.True(d.Capture.IsRunning);
+    }
+
+    [Fact]
+    public async Task SwitchingTheReceiversInputOffWhileItDrivesSendsItBack()
+    {
+        using var d = await Drive(accepts: true);
+        d.Session.MovePointer = _ => { };
+        d.Control(new InputControl.Enter(null, InputControl.Reason.Hotkey, 0));
+        d.Session.AcceptRemoteInput = false;
+        Assert.True(await WaitFor(() => Leaves(d).Any()));
+        Assert.Equal(new InputControl.Leave(null, InputControl.Reason.Timeout), Leaves(d).Single());
+        Assert.True(d.Capture.IsRunning);
+    }
+
     private sealed class FakeRemote : IRemoteInputPlaying
     {
         public List<InputEvent> Played { get; } = new();
         public int LiftCount { get; private set; }
         public void Play(InputEvent e) => Played.Add(e);
         public void LiftAll() => LiftCount++;
+        public bool IsHoldingButton { get; set; }
+        public bool CanPlay { get; set; } = true;
     }
 
     [Fact]

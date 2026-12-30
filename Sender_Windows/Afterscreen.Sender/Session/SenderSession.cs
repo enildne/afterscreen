@@ -170,6 +170,7 @@ public sealed partial class SenderSession : IDisposable
             Repair = repair ? true : null,
             ReadsOptions = true,
             RemoteInput = AcceptRemoteInput ? true : null,
+            AnswersOwnInput = true,
             Clipboard = _shareClipboard,
         };
         if (Environment.GetEnvironmentVariable("AFTERSCREEN_INPUT_VERBOSE") == "1")

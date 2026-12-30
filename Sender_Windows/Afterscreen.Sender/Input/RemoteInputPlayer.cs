@@ -9,6 +9,12 @@ public interface IRemoteInputPlaying
 {
     void Play(InputEvent e);
     void LiftAll();
+
+    /// <summary>A button it pressed is still down.</summary>
+    bool IsHoldingButton { get; }
+
+    /// <summary>False while nothing can be played here (lock screen, UAC's secure desktop).</summary>
+    bool CanPlay { get; }
 }
 
 /// <summary>
@@ -49,6 +55,23 @@ public sealed class RemoteInputPlayer : IRemoteInputPlaying
             case InputEvent.ModifiersChanged mods:
                 SyncModifiers(mods.Held);
                 break;
+        }
+    }
+
+    public bool IsHoldingButton
+    {
+        get { lock (_lock) return _buttonsDown.Count > 0; }
+    }
+
+    public bool CanPlay
+    {
+        get
+        {
+            // The secure desktop cannot be opened by an ordinary program, and takes no input from one
+            var desktop = OpenInputDesktop(0, false, DesktopReadObjects);
+            if (desktop == IntPtr.Zero) return false;
+            CloseDesktop(desktop);
+            return true;
         }
     }
 
@@ -261,6 +284,10 @@ public sealed class RemoteInputPlayer : IRemoteInputPlaying
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint count, Input[] inputs, int size);
 
+    private const uint DesktopReadObjects = 0x0001;
+
+    [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+    [DllImport("user32.dll")] private static extern bool CloseDesktop(IntPtr desktop);
     [DllImport("user32.dll")] private static extern short GetKeyState(int vk);
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point p);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(Point p, uint flags);

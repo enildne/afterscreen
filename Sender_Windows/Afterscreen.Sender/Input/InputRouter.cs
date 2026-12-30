@@ -183,6 +183,9 @@ public sealed class InputRouter
 
     public InputEdge? Edge { get; set; }
 
+    /// <summary>The edge input crosses by: only in Edge mode, and only the chosen side's.</summary>
+    public InputEdge? ActiveEdge => _mode == InputSharingMode.Edge && Edge is { } g && g.Side == _side ? g : null;
+
     /// <summary>A receiver that plays input, over a live channel.</summary>
     public bool Available
     {

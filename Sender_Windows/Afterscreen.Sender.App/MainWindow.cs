@@ -766,8 +766,8 @@ public sealed class MainWindow : Window
         // Mac: always available (not gated by Share input); on takes effect from the next connection
         rows.Add(Ui.SwitchRow(L10n.T($"Accept keyboard and mouse from {receiver}", $"{receiver}의 키보드·마우스 받기"),
             _m.Settings.RemoteInput, _m.SetRemoteInput,
-            L10n.T($"When {receiver} routes its keyboard and mouse to {mac}, they play here. Takes effect from the next connection when turned on.",
-                   $"{receiver}가 키보드·마우스를 {mac}로 넘기면 여기서 재생합니다. 켜면 다음 연결부터 적용됩니다.")));
+            L10n.T($"When {receiver} drives this PC with its own keyboard and mouse, or routes another sender's to {mac}, they play here. Takes effect from the next connection when turned on.",
+                   $"{receiver}가 자기 키보드·마우스로 조작하거나 다른 센더의 입력을 {mac}로 넘기면 여기서 재생합니다. 켜면 다음 연결부터 적용됩니다.")));
         rows.Add(Ui.SwitchRow(L10n.T($"Share copied text and images with {receiver}", $"복사한 글과 그림을 {receiver}와 공유"),
             _m.Settings.ShareClipboard, _m.SetShareClipboard,
             L10n.T($"Text and images copied on either side can be pasted on the other. It is signed but not encrypted on the way. Needs sharing turned on at {receiver} too, and a paired {receiver} or a cable. The switch takes effect at once; an older {receiver} may need a reconnect.",

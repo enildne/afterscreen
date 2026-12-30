@@ -64,6 +64,11 @@ public sealed class Hello
     /// Absent / false: older behaviour; the receiver does not offer this PC as a share-input target.
     /// </summary>
     public bool? RemoteInput { get; set; }
+    /// <summary>
+    /// This sender answers the receiver's own keyboard and mouse (InputControl enter, keepalive, leave): the receiver may
+    /// drive it. Apart from <see cref="RemoteInput"/>: with that off, the enter is answered with a refusal.
+    /// </summary>
+    public bool? AnswersOwnInput { get; set; }
     /// <summary>This sender's clipboard switch when it connected; present, it also takes the on/off state message (see <see cref="ClipboardWire"/>).</summary>
     public bool? Clipboard { get; set; }
 }
