@@ -164,8 +164,8 @@ private struct InputPermission: View {
             if settings.allowInput {
                 Toggle(L10n.t("Control the sender with \(ComputerName.current)'s keyboard and mouse", "\(ComputerName.current)의 키보드·마우스로 송신기 조작"),
                        isOn: $settings.shareOwnInput)
-                Text(L10n.t("For a Mac sender, which must accept them. Option+Z switches, and in the sender's edge mode so does pushing past this Mac's screen edge.",
-                            "Mac 송신기만 되고, 송신기에서 받기를 켜야 합니다. Option+Z로 전환하고, 송신기가 가장자리 방식이면 이 Mac의 화면 끝을 밀어도 넘어갑니다."))
+                Text(L10n.t("For a Mac or Windows sender, which must accept them. A click on that sender's picture or Option+Z switches, and in the sender's edge mode so does pushing past this Mac's screen edge. The sender's own input sharing must be on; with its hotkey-only setting a click does not switch.",
+                            "Mac과 Windows 송신기가 되고, 송신기에서 받기를 켜야 합니다. 그 송신기의 화면을 클릭하거나 Option+Z로 전환하고, 송신기가 가장자리 방식이면 이 Mac의 화면 끝을 밀어도 넘어갑니다. 송신기의 입력 공유도 켜져 있어야 하며, 송신기가 단축키 전용이면 클릭으로는 넘어가지 않습니다."))
                     .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                 if settings.shareOwnInput {
                     Toggle(L10n.t("Reverse the mouse wheel sent to the sender", "송신기로 보내는 마우스 휠 방향 뒤집기"), isOn: $settings.reverseOwnWheel)

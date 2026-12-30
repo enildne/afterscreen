@@ -40,7 +40,7 @@ public final class ReceiverScreen: StreamDisplay {
     /// Main queue: the stream window is on the Space this Mac shows now
     var isOnActiveSpace: Bool { window.isOnActiveSpace }
     /// Main queue: a notice on the stream, bottom centre for a few seconds
-    func showNotice(_ title: String) { window.showNotice(title, detail: nil) }
+    func showNotice(_ title: String, detail: String? = nil) { window.showNotice(title, detail: detail) }
     /// Main queue: the stream window comes to the front, over other windows
     public func bringToFront() { window.bringToFront() }
     /// Main queue: Return the keyboard and mouse… from the stream's menu

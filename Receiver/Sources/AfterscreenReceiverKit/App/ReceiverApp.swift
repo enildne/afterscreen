@@ -205,9 +205,12 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
         ownInput.busy = { [weak self] in self?.lanes.contains { $0.input.active } ?? false }
         ownInput.target = { [weak self] in
             guard let self = self else { return nil }
-            // The sender used last, else the first connected, that accepts input and shares its own
-            let candidates = [self.latestTarget()].compactMap { $0 } + self.connectedLanes
-            for lane in candidates {
+            // The sender being driven, else the one used last, else the first connected, that can take it
+            let driven = self.ownInput.drivenSession
+            let order = ReceiverAppDelegate.ownInputOrder(driven: self.lanes.first { driven != nil && $0.session === driven }?.index,
+                                                          recent: self.recentLanes, connected: self.connectedLanes.map { $0.index })
+            for index in order {
+                guard let lane = self.lanes.first(where: { $0.index == index }) else { continue }
                 guard let session = lane.session, session.trusted, session.peer?.remoteInput == true,
                       ReceiverAppDelegate.answersOwnInput(session.peer), lane.input.mode != 0 else { continue }
                 return OwnInput.Target(session: session, mode: lane.input.mode, side: lane.input.side, flags: lane.input.flags)
@@ -221,7 +224,15 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
             if ReceiverAppDelegate.hubFlipsVerticalScroll(session.peer) { s.dy = s.dy == Int32.min ? Int32.max : -s.dy }
             return .scroll(dx: s.dx, dy: s.dy, continuous: continuous)
         }
-        ownInput.onAway = { [weak self] _ in self?.updatePointer() }
+        ownInput.onAway = { [weak self] away in
+            guard let self = self else { return }
+            self.updatePointer()
+            // One click is enough to leave: say how to come back
+            guard away, let session = self.ownInput.drivenSession,
+                  let lane = self.lanes.first(where: { $0.session === session }) else { return }
+            lane.screen.showNotice(L10n.t("Keyboard and mouse are on \(lane.peerName ?? "the sender")", "키보드·마우스가 \(lane.peerName ?? "송신기")에 있습니다"),
+                                   detail: L10n.t("Option+Z brings them back", "Option+Z로 돌아옵니다"))
+        }
         ownInput.start()
     }
     /// Input left this Mac for a sender (click, hotkey, edge): this Mac's pointer is hidden until its own mouse moves
@@ -410,6 +421,15 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
                 }
                 if lane === source, self.hubForwarding {
                     self.returnHubToLocal(from: source)
+                    return
+                }
+            }
+            // This Mac's own keyboard and mouse go to the sender whose picture was clicked
+            if !lane.input.active, let session = lane.session {
+                let at = self.streamNormalizedPoint(on: lane)
+                if self.ownInput.click(session) {
+                    // Its pointer under the click, as for a hub click
+                    if let (x, y) = at { session.sendInput(.position(x: x, y: y)) }
                     return
                 }
             }
@@ -1033,13 +1053,20 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
         source.session?.sendInput(.hub(0))
     }
 
-    /// Windows SendInput vertical is opposite Mac CGEvent for the same gesture (Hello.model / osVersion)
-    /// Whether a sender answers this Mac's keepalives while this Mac's own input is on it: only a Mac sender does,
-    /// and any other would lose the input after a few seconds. A Mac names its hardware model, as "Mac14,2" or "iMac19,1"
-    static func answersOwnInput(_ peer: Hello?) -> Bool {
-        peer?.model.range(of: "mac", options: .caseInsensitive) != nil
+    /// Lane indexes in the order this Mac's own input tries them; `recent`: the last used last
+    static func ownInputOrder(driven: Int?, recent: [Int], connected: [Int]) -> [Int] {
+        [driven].compactMap { $0 } + recent.reversed() + connected
     }
 
+    /// Whether a sender answers this Mac's keepalives while this Mac's own input is on it: it says so, or it is a
+    /// Mac sender, which did before it could say (one older than that loses the input after a few seconds, as any
+    /// other sender would)
+    /// A Mac names its hardware model, as "Mac14,2" or "iMac19,1"
+    static func answersOwnInput(_ peer: Hello?) -> Bool {
+        peer?.answersOwnInput == true || peer?.model.range(of: "mac", options: .caseInsensitive) != nil
+    }
+
+    /// Windows SendInput vertical is opposite Mac CGEvent for the same gesture (Hello.model / osVersion)
     private static func hubFlipsVerticalScroll(_ peer: Hello?) -> Bool {
         guard let peer else { return false }
         let hay = peer.model + "\0" + peer.osVersion

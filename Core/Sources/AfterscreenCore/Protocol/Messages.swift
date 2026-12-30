@@ -48,6 +48,9 @@ public struct Hello: Codable, Equatable {
     /// Accepts keyboard and mouse from the receiver (inputEvent sealed receiver → sender)
     /// Absent or false: older senders, and senders that only drive the receiver
     public var remoteInput: Bool?
+    /// Can be driven by the receiver's own keyboard and mouse: answers its keepalives, refuses or gives input back
+    /// Needed beside `remoteInput`, except from a Mac sender, which the receiver drives without it
+    public var answersOwnInput: Bool?
     /// Present: takes `clipboard` messages, state ones too; true: sharing is on at the sender as it connects
     public var clipboard: Bool?
 

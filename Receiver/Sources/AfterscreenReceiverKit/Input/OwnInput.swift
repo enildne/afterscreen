@@ -26,10 +26,14 @@ final class OwnInput {
     var enabled: () -> Bool = { false }
 
     private(set) var away = false
+    /// The sender this Mac's input is on now
+    var drivenSession: ReceiverSession? { away ? session : nil }
     private let router = InputRouter()
     private let capture = InputCapture(ignoring: [InputInjector.marker])
     private weak var session: ReceiverSession?
     private var pinned: CGPoint?
+    /// The sender's setting lets a click move input: any but hotkey only
+    private var clicks = false
     private var timer: Timer?
     private static let log = OSLog(subsystem: "io.github.lakystars.afterscreen.receiver", category: "own-input")
 
@@ -62,6 +66,15 @@ final class OwnInput {
             self?.router.returnToLocal(notify: true)
             self?.router.forgetLocalPresses()
         }
+    }
+
+    /// A click on `sender`'s picture: its input goes there now. False: it did not, and the click stays as it was
+    func click(_ sender: ReceiverSession) -> Bool {
+        // The clicked sender is the one used last, so it is the one refresh takes
+        refresh()
+        guard session === sender, !away, !busy(), clicks else { return false }
+        router.enterByClick()
+        return away
     }
 
     /// What the sender answers while it has this Mac's input: it is still there, or its pointer goes back
@@ -103,6 +116,7 @@ final class OwnInput {
         }
         if busy() { router.returnToLocal(notify: true) }
         router.mode = t.mode == 1 ? .edge : .hotkey
+        clicks = t.mode == 1 || t.mode == 2
         let sides: [InputSide] = t.flags & InputOptionFlags.between != 0 ? [.left, .right] : [t.side.arrival]
         let screens = InputInjector.activeScreens()
         router.exits = t.mode == 1 ? sides.compactMap { InputEdge.at($0, physical: screens, virtual: []) } : []

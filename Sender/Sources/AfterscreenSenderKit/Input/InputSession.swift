@@ -69,6 +69,8 @@ final class InputSession {
     private(set) var status = InputStatus.off
     /// The receiver's own keyboard and mouse are playing here
     private var driven = false
+    /// An enter was just refused: the position that follows a click must not move the pointer
+    private var refusedEnter = false
     /// The receiver's edge its input left by, told right before its enter
     private var drivenFrom: InputSide?
     private var returnGate = InputReturnGate()
@@ -201,6 +203,10 @@ final class InputSession {
         default: break
         }
         if router.place == .local { receiveDriving(control) }
+        if case .position = control, refusedEnter {
+            refusedEnter = false
+            return
+        }
         router.receive(control)
     }
 
@@ -210,7 +216,8 @@ final class InputSession {
         case let .through(side):
             drivenFrom = side
         case let .enter(y, _, _):
-            guard acceptsRemote, InputPermissions.accessibility else { return refuseDriving() }
+            refusedEnter = !(acceptsRemote && InputPermissions.accessibility)
+            guard !refusedEnter else { return refuseDriving() }
             router.forgetPointer()
             driven = true
             returnGate.enter(edge: router.activeSeam == nil ? router.activeEdge : nil)

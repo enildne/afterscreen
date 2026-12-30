@@ -52,7 +52,7 @@ This fork adds **Windows and Linux senders** and **keyboard and mouse sharing** 
 | | 화면 가장자리로 넘기기 | ✅ | ✅ | — Wayland 제약 |
 | | Receiver를 두 모니터 사이에 두기 | ✅ | — | — |
 | | 화면 없이 입력만 공유 | ✅ | ✅ | △ 명령줄만 |
-| | Receiver 자체 키보드·마우스 받기 | ✅ | — | — |
+| | Receiver 자체 키보드·마우스 받기 | ✅ | ✅ | — |
 | | 다른 Sender의 입력 받기 (입력 허브) | ✅ | ✅ | ✅ |
 | 클립보드 | 텍스트·이미지 공유 | △ Universal Clipboard 이용 (같은 Apple ID) | ✅ | — |
 | 앱 | 로그인 시 자동 시작 | ✅ | ✅ | △ systemd 서비스 |
@@ -94,7 +94,7 @@ All three senders (Mac, Windows, Linux) speak the same protocol (protocol 11) to
 | | Switch at the screen edge | ✅ | ✅ | — Wayland |
 | | Receiver between two displays | ✅ | — | — |
 | | Input only, no picture | ✅ | ✅ | △ command line only |
-| | Accept the receiver's own keyboard and mouse | ✅ | — | — |
+| | Accept the receiver's own keyboard and mouse | ✅ | ✅ | — |
 | | Accept another sender's input (hub) | ✅ | ✅ | ✅ |
 | Clipboard | Text and images | △ through Universal Clipboard (same Apple ID) | ✅ | — |
 | App | Start at login | ✅ | ✅ | △ systemd service |

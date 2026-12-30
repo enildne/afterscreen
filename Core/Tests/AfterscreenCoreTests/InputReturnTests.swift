@@ -112,3 +112,20 @@ final class InputReturnTests: XCTestCase {
         XCTAssertEqual(r.place, .local)
     }
 }
+
+final class OwnInputClickTests: XCTestCase {
+    func testAClickSendsInputOverOnce() {
+        let router = InputRouter()
+        var sent: [InputControl] = []
+        router.sendControl = { sent.append($0) }
+        router.enterByClick()
+        XCTAssertEqual(router.place, .local, "nothing to send to yet")
+        router.mode = .hotkey
+        router.available = true
+        sent = []
+        router.enterByClick()
+        router.enterByClick()
+        XCTAssertEqual(router.place, .remote)
+        XCTAssertEqual(sent, [.enter(y: nil, reason: .click, modifiers: 0)])
+    }
+}

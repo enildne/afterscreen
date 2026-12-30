@@ -579,6 +579,12 @@ final class ReceiverSessionTests: XCTestCase {
         XCTAssertTrue(display.read { display.cursors.isEmpty })
     }
 
+    /// Lets both queues run. The ping keeps the session from ending for silence while a test goes on
+    private func settle() {
+        client.send(Message(type: .ping, payload: PingWire.encode(1)))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+    }
+
     private func clipboardChannel(_ on: Bool?) throws -> (Connection, InputAuth.Sealer, Mailbox) {
         let replies = expectReply {
             var hello = Hello(protocolVersion: AfterscreenProtocol.version, name: "PC", model: "PC", osVersion: "11")
@@ -588,7 +594,7 @@ final class ReceiverSessionTests: XCTestCase {
         let w = try JSONWire.decode(Welcome.self, from: try XCTUnwrap(replies.first).payload)
         let mail = Mailbox()
         let (channel, sealer) = try provenChannel(w, mail: mail)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        settle()
         return (channel, sealer, mail)
     }
 
@@ -606,11 +612,11 @@ final class ReceiverSessionTests: XCTestCase {
         XCTAssertFalse(session.senderSharesClipboard)
         for on in [true, false] {
             channel.send(Message(type: .clipboard, payload: sealer.seal(.clipboard, Data([0, on ? 1 : 0]))!))
-            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            settle()
             XCTAssertEqual(session.senderSharesClipboard, on)
             let before = mail.payloads(.clipboard).count
             session.sendClipboard(Data([1, 65]))
-            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            settle()
             XCTAssertEqual(mail.payloads(.clipboard).count - before, on ? 1 : 0, "a copy goes only while the sender is on")
         }
         XCTAssertEqual(copies, 0, "a state is not a copy")
@@ -621,7 +627,7 @@ final class ReceiverSessionTests: XCTestCase {
         defer { channel.close(reason: "test end") }
         session.shareClipboard(true)
         session.sendClipboard(Data([1, 65]))
-        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        settle()
         XCTAssertTrue(mail.payloads(.clipboard).isEmpty)
     }
 
@@ -629,10 +635,10 @@ final class ReceiverSessionTests: XCTestCase {
         let (channel, _, mail) = try clipboardChannel(true)
         defer { channel.close(reason: "test end") }
         session.shareClipboard(true)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        settle()
         let states = mail.payloads(.clipboard).count
         session.sendClipboard(Data([1, 65]))
-        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        settle()
         XCTAssertEqual(mail.payloads(.clipboard).count, states)
     }
 

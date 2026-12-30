@@ -4,7 +4,7 @@ import AfterscreenCore
 
 /// Which senders this Mac's own keyboard and mouse go to
 final class OwnInputTargetTests: XCTestCase {
-    func testOnlyAMacSenderIsDriven() {
+    func testOnlyASenderThatAnswersIsDriven() {
         func hello(_ model: String) -> Hello {
             Hello(protocolVersion: 1, name: "sender", model: model, osVersion: "15.0")
         }
@@ -14,5 +14,13 @@ final class OwnInputTargetTests: XCTestCase {
         XCTAssertFalse(ReceiverAppDelegate.answersOwnInput(hello("Windows-Sender")))
         XCTAssertFalse(ReceiverAppDelegate.answersOwnInput(hello("Linux-Sender")))
         XCTAssertFalse(ReceiverAppDelegate.answersOwnInput(nil))
+        var windows = hello("Windows-Sender")
+        windows.answersOwnInput = true
+        XCTAssertTrue(ReceiverAppDelegate.answersOwnInput(windows))
+    }
+
+    func testTheDrivenSenderKeepsTheInputAndElseTheLastUsedComesFirst() {
+        XCTAssertEqual(ReceiverAppDelegate.ownInputOrder(driven: 2, recent: [0, 1], connected: [0, 1, 2]).first, 2)
+        XCTAssertEqual(ReceiverAppDelegate.ownInputOrder(driven: nil, recent: [1, 0, 2], connected: [0, 1, 2]), [2, 0, 1, 0, 1, 2])
     }
 }

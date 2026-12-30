@@ -539,7 +539,8 @@ final class StreamWindow {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
             guard event.type == .keyDown else {
                 // Only the left button: the right one opens the stream's menu and must not take input back
-                if event.type == .leftMouseDown, let self = self, let window = self.window, event.window === window {
+                // Nor with Control, which opens that menu too
+                if event.type == .leftMouseDown, !event.modifierFlags.contains(.control), let self = self, let window = self.window, event.window === window {
                     // The HUD is clicked to read or close: not a click on the picture
                     let hud = self.hud.isHidden ? nil : self.container.convert(self.hud.frame, to: nil)
                     if StreamWindow.countsAsContentClick(event.locationInWindow, content: window.contentLayoutRect, hud: hud) { self.onWindowClick?() }

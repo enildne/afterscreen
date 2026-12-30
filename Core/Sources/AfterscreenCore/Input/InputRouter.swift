@@ -251,6 +251,12 @@ public final class InputRouter {
         return place == .local ? local(event, location) : remote(event, at: location)
     }
 
+    /// A receiver's own input: a click on a sender's picture sends it to that sender, as the hotkey does
+    public func enterByClick() {
+        guard active, place == .local else { return }
+        enter(y: nil, reason: .click)
+    }
+
     private func local(_ event: InputEvent, _ location: CGPoint) -> Verdict {
         switch event {
         case let .modifiers(m):
