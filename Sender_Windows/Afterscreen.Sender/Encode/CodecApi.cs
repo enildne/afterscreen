@@ -160,8 +160,18 @@ internal static class CodecApi
                 Console.Error.WriteLine($"[codecapi] QueryInterface(ICodecAPI) on the MFT failed 0x{qi:X8} — settings not applied");
             return;
         }
-        try { action((ICodecAPI)Marshal.GetObjectForIUnknown(codecPtr)); }
-        finally { Marshal.Release(codecPtr); }
+        object? codec = null;
+        try
+        {
+            codec = Marshal.GetObjectForIUnknown(codecPtr);
+            action((ICodecAPI)codec);
+        }
+        finally
+        {
+            // The wrapper holds its own reference: left to the finalizer it keeps a discarded encoder alive
+            if (codec is not null) Marshal.ReleaseComObject(codec);
+            Marshal.Release(codecPtr);
+        }
     }
 
     private static readonly HashSet<string> Reported = new();

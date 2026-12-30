@@ -1097,7 +1097,8 @@ public sealed class AppModel
                 if (disp is not null) _ = disp.BeginInvoke(new Action(() => Connect(again)));
                 else Connect(again);
             }
-            else if (pauseAuto)
+            // The receiver's answer to our own Disconnect must not replace the user's pause: it is the longer one
+            else if (pauseAuto && !(_autoPaused && _pausedSignature is null))
             {
                 // Mac: a stop on the receiver counts as Disconnect here. The pause ends when it leaves Bonjour or comes back as a
                 // new run (port/address/name); if it is already gone from the list, there is nothing to pause.

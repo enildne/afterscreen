@@ -791,6 +791,9 @@ public sealed class MfH264Encoder : IVideoEncoder
         var sample = _dxgiManager is not null && _d3d is not null
             ? CreateDxgiNv12Sample(_nv12, _width, _height, _pts, _frameDuration)
             : CreateNv12Sample(_nv12, _width, _height, _pts, _frameDuration);
+        // A texture sample is made for one frame (the MFT keeps its own reference while it needs it). Left alive it holds
+        // the texture and with it the whole D3D device, also after the encoder is gone.
+        using var oneFrame = ReferenceEquals(sample, _inputSample) ? null : sample;
         var tD = System.Diagnostics.Stopwatch.GetTimestamp();
         if (!_proving)
         {
@@ -1113,8 +1116,23 @@ public sealed class MfH264Encoder : IVideoEncoder
         try { _transform.ProcessMessage(TMessageType.MessageNotifyEndOfStream, UIntPtr.Zero); } catch { /* ignore */ }
         try { _transform.ProcessMessage(TMessageType.MessageNotifyEndStreaming, UIntPtr.Zero); } catch { /* ignore */ }
         _events?.Dispose();
-        _transform.Dispose();
+        ShutdownAndRelease(_transform);
         ReleaseStartup();
+    }
+
+    /// <summary>
+    /// An async MFT (every hardware encoder) has to be shut down before its last release, or its driver keeps the
+    /// encoder's buffers and threads: each discarded encoder then stays in the process.
+    /// </summary>
+    private static void ShutdownAndRelease(IMFTransform transform)
+    {
+        try
+        {
+            using var shutdown = transform.QueryInterfaceOrNull<IMFShutdown>();
+            shutdown?.Shutdown();
+        }
+        catch { /* a synchronous MFT, or already shut down */ }
+        transform.Dispose();
     }
 
     private byte[]? DrainOutput(out bool keyframe, out byte[][]? sets)
@@ -1363,7 +1381,7 @@ public sealed class MfH264Encoder : IVideoEncoder
                 {
                     if (verbose)
                         Console.Error.WriteLine($"[mf] activate '{name}' failed: {ex.GetType().Name}: {ex.Message}");
-                    transform?.Dispose();
+                    if (transform is not null) ShutdownAndRelease(transform);
                 }
             }
         }
