@@ -32,6 +32,32 @@ This fork adds **Windows and Linux senders** and **keyboard and mouse sharing** 
 
 세 송신기(Mac, Windows, Linux)는 같은 프로토콜(protocol 11)로 같은 Receiver에 연결합니다. Receiver는 송신기 종류를 가리지 않습니다.
 
+### 송신기별 기능
+
+✅ 지원 · △ 일부 · — 없음
+
+| 분류 | 기능 | Mac | Windows | Linux (GNOME) |
+|---|---|---|---|---|
+| 화면 | 미러링 | ✅ | ✅ | ✅ |
+| | 확장 모니터 | ✅ | ✅ 가상 모니터 드라이버 필요 | ✅ |
+| 연결 | 페어링 코드 | ✅ | ✅ | ✅ |
+| | 끊김 없는 케이블↔Wi-Fi 전환 | ✅ | ✅ | — |
+| 소리·밝기 | 소리 재생 | ✅ | ✅ 기본 꺼짐 | ✅ 기본 꺼짐 |
+| | Receiver 음량이 Sender를 따라감 | ✅ | ✅ | — |
+| | 밝기 따라가기 | ✅ | ✅ | ✅ 기본 꺼짐 |
+| Receiver 제어 | 송신기에서 표시 설정 바꾸기 | ✅ | ✅ | — |
+| | 연결을 끊을 때 잠자기·종료 | ✅ | ✅ | — |
+| | 화면 언어를 Sender에 맞춤 | ✅ | ✅ | △ 직접 선택, 기본 한국어 |
+| 입력 | 단축키·클릭으로 넘기기 | ✅ | ✅ | ✅ |
+| | 화면 가장자리로 넘기기 | ✅ | ✅ | — Wayland 제약 |
+| | Receiver를 두 모니터 사이에 두기 | ✅ | — | — |
+| | 화면 없이 입력만 공유 | ✅ | ✅ | △ 명령줄만 |
+| | Receiver 자체 키보드·마우스 받기 | ✅ | — | — |
+| | 다른 Sender의 입력 받기 (입력 허브) | ✅ | ✅ | ✅ |
+| 클립보드 | 텍스트·이미지 공유 | △ Universal Clipboard 이용 (같은 Apple ID) | ✅ | — |
+| 앱 | 로그인 시 자동 시작 | ✅ | ✅ | △ systemd 서비스 |
+| | 조작 화면 | 메뉴 막대 | 트레이·창 | 웹·트레이·명령줄 |
+
 <details>
 <summary>English</summary>
 
@@ -47,6 +73,32 @@ This fork adds **Windows and Linux senders** and **keyboard and mouse sharing** 
 | **Intel QSV tuning** | Quality-based rate control on wired links (quality 100), so only what is needed is sent; a fix to the encoder capacity benchmark | [Sender_Windows/README.md](Sender_Windows/README.md) |
 
 All three senders (Mac, Windows, Linux) speak the same protocol (protocol 11) to the same receiver, which does not care which one it talks to.
+
+### Features by sender
+
+✅ supported · △ partly · — not available
+
+| Group | Feature | Mac | Windows | Linux (GNOME) |
+|---|---|---|---|---|
+| Display | Mirror | ✅ | ✅ | ✅ |
+| | Extended monitor | ✅ | ✅ needs a virtual display driver | ✅ |
+| Connection | Pairing code | ✅ | ✅ | ✅ |
+| | Cable↔Wi-Fi handover without a break | ✅ | ✅ | — |
+| Sound and brightness | Sound | ✅ | ✅ off by default | ✅ off by default |
+| | Receiver volume follows the sender | ✅ | ✅ | — |
+| | Brightness follow | ✅ | ✅ | ✅ off by default |
+| Receiver control | Change display settings from the sender | ✅ | ✅ | — |
+| | Sleep or shut down on disconnect | ✅ | ✅ | — |
+| | Receiver UI follows the sender's language | ✅ | ✅ | △ chosen by hand, Korean by default |
+| Input | Switch by hotkey or click | ✅ | ✅ | ✅ |
+| | Switch at the screen edge | ✅ | ✅ | — Wayland |
+| | Receiver between two displays | ✅ | — | — |
+| | Input only, no picture | ✅ | ✅ | △ command line only |
+| | Accept the receiver's own keyboard and mouse | ✅ | — | — |
+| | Accept another sender's input (hub) | ✅ | ✅ | ✅ |
+| Clipboard | Text and images | △ through Universal Clipboard (same Apple ID) | ✅ | — |
+| App | Start at login | ✅ | ✅ | △ systemd service |
+| | Controls | menu bar | tray and window | web, tray, command line |
 
 </details>
 
