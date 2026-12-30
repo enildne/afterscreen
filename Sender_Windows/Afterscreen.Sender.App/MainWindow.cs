@@ -768,6 +768,10 @@ public sealed class MainWindow : Window
             _m.Settings.RemoteInput, _m.SetRemoteInput,
             L10n.T($"When {receiver} routes its keyboard and mouse to {mac}, they play here. Takes effect from the next connection when turned on.",
                    $"{receiver}가 키보드·마우스를 {mac}로 넘기면 여기서 재생합니다. 켜면 다음 연결부터 적용됩니다.")));
+        rows.Add(Ui.SwitchRow(L10n.T($"Share copied text and images with {receiver}", $"복사한 글과 그림을 {receiver}와 공유"),
+            _m.Settings.ShareClipboard, _m.SetShareClipboard,
+            L10n.T($"Text and images copied on either side can be pasted on the other. It is signed but not encrypted on the way. Needs sharing turned on at {receiver} too, and a paired {receiver} or a cable. The switch takes effect at once; an older {receiver} may need a reconnect.",
+                   $"한쪽에서 복사한 글과 그림을 다른 쪽에서 붙여넣을 수 있습니다. 전송할 때 서명은 하지만 암호화하지 않습니다. {receiver}에서도 공유를 켜야 하고, {receiver}와 페어링했거나 케이블로 연결했을 때만 됩니다. 스위치는 켜고 끄는 즉시 적용됩니다. 이전 버전 {receiver}는 다시 연결해야 할 수 있습니다.")));
         var status = _m.InputStatus switch
         {
             Afterscreen.Sender.Input.InputStatus.OnReceiver => L10n.T($"Input is on {receiver}", $"입력이 {receiver}에 있습니다"),

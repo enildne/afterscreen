@@ -78,6 +78,8 @@ public sealed class AppSettings
     public int InputHotkeyModifiers { get; set; }
     /// <summary>Mac <c>remoteInput</c>: play keyboard and mouse the receiver routes here (Hello.remoteInput).</summary>
     public bool RemoteInput { get; set; }
+    /// <summary>Share copied text and images with the receiver, both ways (default off).</summary>
+    public bool ShareClipboard { get; set; }
 
     private static string Dir => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AfterscreenSender");

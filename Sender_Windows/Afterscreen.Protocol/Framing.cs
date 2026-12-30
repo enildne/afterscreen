@@ -37,6 +37,8 @@ public enum MessageType : byte
     StreamStop = 0x2C,
     /// <summary>Receiver to sender (main connection): payload u8, 0 input only, 1 show the picture.</summary>
     StreamRequest = 0x2D,
+    /// <summary>Copied text and images (cursor channel only, both ways, signed like input; see <see cref="ClipboardWire"/>).</summary>
+    Clipboard = 0x2E,
     Probe = 0x30,
     ProbeResult = 0x31,
     Ping = 0x40,

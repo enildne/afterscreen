@@ -63,10 +63,20 @@ public sealed class RemoteInputPlayer : IRemoteInputPlaying
             foreach (var which in _buttonsDown.ToArray())
                 try { Button(which, down: false); } catch { /* keep lifting */ }
             _buttonsDown.Clear();
+            // Alt or Windows let go with nothing typed since it went down opens a menu, and that is what a hotkey return looks
+            // like here: the key after the modifier stays on the sender's side. A deliberate tap arrives as events, not here
+            if ((_modsHeld & (InputModifiers.Alt | InputModifiers.Meta)) != 0)
+                try { TapVk(UnassignedKey); } catch { /* ignore */ }
             try { SyncModifiers(0); } catch { /* ignore */ }
             _modsHeld = 0;
         }
     }
+
+    // What AutoHotkey masks with, as in WindowsInputCapture
+    internal const ushort UnassignedKey = 0xE8;
+
+    /// <summary>For tests: keyboard input goes here (virtual key, down) and nothing is injected.</summary>
+    internal Action<ushort, bool>? KeySink { get; set; }
 
     // A receiver value is bounded: a buggy or hostile one must not throw the pointer away or flood the wheel
     internal const int MaxMovePixels = 4096;
@@ -175,7 +185,7 @@ public sealed class RemoteInputPlayer : IRemoteInputPlaying
         Send(VkInput((ushort)vk, up: !want));
     }
 
-    private static void TapVk(ushort vk)
+    private void TapVk(ushort vk)
     {
         Send(VkInput(vk, up: false), VkInput(vk, up: true));
     }
@@ -192,8 +202,16 @@ public sealed class RemoteInputPlayer : IRemoteInputPlaying
         U = new InputUnion { Mi = new MouseInput { Dx = dx, Dy = dy, MouseData = data, Flags = flags } },
     };
 
-    private static void Send(params Input[] inputs) =>
+    private void Send(params Input[] inputs)
+    {
+        if (KeySink is { } sink)
+        {
+            foreach (var input in inputs)
+                if (input.Type == InputKeyboard) sink(input.U.Ki.Vk, (input.U.Ki.Flags & KeyeventfKeyup) == 0);
+            return;
+        }
         SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>());
+    }
 
     private static bool CapsLockOn() => (GetKeyState(0x14) & 1) != 0;
 

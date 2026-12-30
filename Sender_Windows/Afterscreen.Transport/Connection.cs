@@ -144,6 +144,8 @@ public sealed class Connection : IDisposable
         throw last ?? new IOException($"connect {host}:{port} failed");
     }
 
+    private const int WritePiece = 64 << 10;
+
     public void Start()
     {
         _ = Task.Run(ReadLoop);
@@ -252,7 +254,9 @@ public sealed class Connection : IDisposable
                 {
                     // One complete framed message per write — never splice another message into a
                     // mid-payload (that corrupts FrameReader and flaps the session).
-                    _stream.Write(item.bytes, 0, item.bytes.Length);
+                    // In pieces: the send timeout then applies to each, not to a large message as a whole
+                    for (var at = 0; at < item.bytes.Length; at += WritePiece)
+                        _stream.Write(item.bytes, at, Math.Min(WritePiece, item.bytes.Length - at));
                     lock (_lock)
                     {
                         _bytesSent += item.bytes.Length;

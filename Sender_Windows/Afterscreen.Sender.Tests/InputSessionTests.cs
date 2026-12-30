@@ -66,6 +66,23 @@ public class InputSessionTests
     }
 
     [Fact]
+    public void OnlyAClipboardFromTheReceiverWithARightSealIsTaken()
+    {
+        var key = new byte[32];
+        using var session = new InputSession(InputSharingMode.Off, InputHotkey.Standard, InputSide.Right, 0, receiverPlays: false, () => null, new FakeCapture());
+        var taken = new List<byte[]>();
+        session.OnClipboard = taken.Add;
+        session.Key = key;
+        var sealer = new InputAuth.Sealer(key, InputAuth.Direction.ReceiverToSender);
+        var good = sealer.Seal(MessageType.Clipboard, new byte[] { (byte)'a' })!;
+        session.Receive(new Message(MessageType.Clipboard, 0, good));
+        session.Receive(new Message(MessageType.Clipboard, 0, good));   // replayed
+        var reflected = new InputAuth.Sealer(key, InputAuth.Direction.SenderToReceiver).Seal(MessageType.Clipboard, new byte[] { (byte)'b' })!;
+        session.Receive(new Message(MessageType.Clipboard, 0, reflected));
+        Assert.Equal(new byte[] { (byte)'a' }, Assert.Single(taken));
+    }
+
+    [Fact]
     public void ChannelHelloProvesWithTheHandoverSecretOnlyWhenThereIsOneToProveWith()
     {
         var token = Pairing.Nonce();

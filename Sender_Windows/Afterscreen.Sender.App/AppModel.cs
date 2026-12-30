@@ -683,6 +683,8 @@ public sealed class AppModel
         session.SetInputFlags(InputFlags);
         session.SetInputFullScreenEdge(Settings.InputFullScreenEdge, InputFullScreenSide);
         session.SetAcceptRemoteInput(Settings.RemoteInput);
+        session.SetShareClipboard(Settings.ShareClipboard);
+        session.KoreanUi = () => L10n.Korean;
         session.SetInput(InputMode, InputHotkey, InputSide);
     }
 
@@ -692,6 +694,15 @@ public sealed class AppModel
         Settings.RemoteInput = on;
         Settings.Save();
         _session?.SetAcceptRemoteInput(on);
+        Changed?.Invoke();
+    }
+
+    /// <summary>Copied text and images go both ways. On and off at once.</summary>
+    public void SetShareClipboard(bool on)
+    {
+        Settings.ShareClipboard = on;
+        Settings.Save();
+        _session?.SetShareClipboard(on);
         Changed?.Invoke();
     }
 

@@ -163,6 +163,7 @@ public sealed partial class SenderSession
             OnInputStatus?.Invoke(status);
         };
         _input = input;
+        StartClipboard(input, welcome);
         input.SetScrollDirection(_inputReverseVertical, _inputReverseHorizontal);
         input.SetInputSourceKeys(_inputHangulKey, _inputCapsKey);
         OnCursorLink(_cursorConn, _cursorKey);
@@ -171,6 +172,7 @@ public sealed partial class SenderSession
 
     private void StopInput()
     {
+        StopClipboard();
         var input = _input;
         _input = null;
         if (input is null) return;
@@ -193,6 +195,7 @@ public sealed partial class SenderSession
         {
             input.Key = key;
             input.Link = c;
+            SendClipboardState();
         }
     }
 

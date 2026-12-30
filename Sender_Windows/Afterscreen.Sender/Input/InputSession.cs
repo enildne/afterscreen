@@ -248,9 +248,32 @@ public sealed class InputSession : IDisposable
             : "FAILED: input came back before the end (no keepalive answer, or the receiver sent it back)";
     }
 
+    /// <summary>A verified <see cref="MessageType.Clipboard"/> payload from the receiver.</summary>
+    public Action<byte[]>? OnClipboard;
+
+    /// <summary>The cursor channel and its key are there, so what was copied can be sealed and sent.</summary>
+    public bool CanSendClipboard
+    {
+        get { lock (_gate) return _link is not null && _sealer is not null; }
+    }
+
+    /// <summary>What was copied to the receiver, sealed with the counter the input messages use.</summary>
+    public void SendClipboard(byte[] payload)
+    {
+        lock (_gate) Send(MessageType.Clipboard, payload);
+    }
+
     /// <summary>A message from the receiver on the cursor channel (control, and events when <see cref="AcceptRemoteInput"/>).</summary>
     public void Receive(Message m)
     {
+        if (m.Type == MessageType.Clipboard)
+        {
+            byte[]? text;
+            lock (_gate) text = _opener?.Open(m.Type, m.Payload);
+            // Never logged: it is whatever the user copied
+            if (text is not null) OnClipboard?.Invoke(text);
+            return;
+        }
         if (m.Type is not (MessageType.InputControl or MessageType.InputEvent)) return;
         var stopCapture = false;
         var resumeCapture = false;

@@ -77,9 +77,19 @@ public sealed partial class SenderSession : IDisposable
 
     private Connection? _conn;
     private Connection? _cursorConn;
+    /// <summary>Whether this PC's UI is Korean, asked for every stats message so a change in the settings reaches the receiver.
+    /// The app sets it from its language setting; without one the system's UI language decides.</summary>
+    public Func<bool> KoreanUi { get; set; } = () => System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ko";
+
+    /// <summary>The value of <c>SenderStats.language</c>: the receiver knows "system", "english" and "korean" and ignores the rest.</summary>
+    internal static string StatsLanguage(bool korean) => korean ? "korean" : "english";
+
     private byte[]? _cursorKey;
     private CursorTracker? _cursor;
     private Welcome? _pendingWelcome;
+    private bool _admitted;
+    // Set only where the receiver's proof of the pairing was checked
+    private bool _provenPairing;
     private (byte[] Session, byte[] Key, Pairing.Transcript Transcript)? _pendingPair;
     private CancellationTokenSource? _streamCts;
     private Task? _streamTask;
@@ -160,6 +170,7 @@ public sealed partial class SenderSession : IDisposable
             Repair = repair ? true : null,
             ReadsOptions = true,
             RemoteInput = AcceptRemoteInput ? true : null,
+            Clipboard = _shareClipboard,
         };
         if (Environment.GetEnvironmentVariable("AFTERSCREEN_INPUT_VERBOSE") == "1")
             Console.WriteLine($"[hello] paired={hello.Paired?.ToString() ?? "-"} repair={hello.Repair?.ToString() ?? "-"} senderID={(string.IsNullOrEmpty(hello.SenderID) ? "-" : hello.SenderID[..Math.Min(8, hello.SenderID.Length)] + "...")} remoteInput={hello.RemoteInput?.ToString() ?? "-"}");
@@ -178,6 +189,8 @@ public sealed partial class SenderSession : IDisposable
         {
             case MessageType.Welcome:
             {
+                // One admission per session: a later Welcome must not replace what was admitted
+                if (_admitted) return;
                 var welcome = JsonWire.Decode<Welcome>(msg.Payload);
                 Snapshot.Peer = welcome;
                 if (welcome.ProtocolVersion != AfterscreenProtocol.Version)
@@ -255,6 +268,7 @@ public sealed partial class SenderSession : IDisposable
                 }
                 var w = _pendingWelcome;
                 _pendingWelcome = null;
+                _provenPairing = true;
                 Admitted(w);
                 return;
             }
@@ -274,6 +288,7 @@ public sealed partial class SenderSession : IDisposable
                 _pendingWelcome = null;
                 _pendingPair = null;
                 Snapshot.PairingName = null;
+                _provenPairing = true;
                 Admitted(w);
                 return;
             }
@@ -423,6 +438,9 @@ public sealed partial class SenderSession : IDisposable
 
     private void Admitted(Welcome welcome)
     {
+        _admitted = true;
+        _pendingWelcome = null;
+        _pendingPair = null;
         // Keepalive through probe + first heavy encode frames (receiver idle timeout ~4s).
         StartKeepalive();
         StartProbe();
@@ -535,10 +553,11 @@ public sealed partial class SenderSession : IDisposable
                 _cursorKey = null;
                 OnCursorLink(null, null);
             };
-            c.Start();
             _cursorKey = channelKey;
             _cursorConn = c;
             OnCursorLink(c, channelKey);
+            // Reading starts once the key is in place: the receiver may speak first
+            c.Start();
             Console.WriteLine("[cursor] channel open");
             // Mac: sound waits for the cursor channel so audio never queues behind frames.
             if (Sound) StartSound();
@@ -1346,7 +1365,7 @@ public sealed partial class SenderSession : IDisposable
             GpuPercent = _gpuMeter.PercentSinceLastRead(),
             VideoBitrate = Snapshot.VideoBitrate ?? config.Video?.Bitrate,
             FlashBlocks = FlashBlocks ? true : null,
-            Language = "ko",
+            Language = StatsLanguage(KoreanUi()),
         };
         try { _conn.Send(JsonWire.Message(MessageType.SenderStats, stats)); }
         catch { /* ignore */ }

@@ -64,6 +64,8 @@ public sealed class Hello
     /// Absent / false: older behaviour; the receiver does not offer this PC as a share-input target.
     /// </summary>
     public bool? RemoteInput { get; set; }
+    /// <summary>This sender's clipboard switch when it connected; present, it also takes the on/off state message (see <see cref="ClipboardWire"/>).</summary>
+    public bool? Clipboard { get; set; }
 }
 
 public enum AuthMode
@@ -136,6 +138,8 @@ public sealed class Welcome
     public bool? InputInjection { get; set; }
     /// <summary>Takes StreamStop: the session goes on as input only. Absent from older receivers: keep the stream.</summary>
     public bool? StreamPause { get; set; }
+    /// <summary>The receiver understands <see cref="MessageType.Clipboard"/>: only then is what was copied sent.</summary>
+    public bool? Clipboard { get; set; }
 
     [JsonIgnore]
     public double FrameRate => Math.Min(240, Math.Max(24, RefreshHz ?? 60));
