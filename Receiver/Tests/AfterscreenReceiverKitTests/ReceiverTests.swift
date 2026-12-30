@@ -486,12 +486,14 @@ final class ReceiverSessionTests: XCTestCase {
     }
 
     /// A cursor channel that proves the session secret; its sealer signs the sender's input
-    private func provenChannel(_ w: Welcome, nonce: Data = Pairing.nonce(), proofToken: UInt32? = nil) throws -> (Connection, InputAuth.Sealer) {
+    private func provenChannel(_ w: Welcome, nonce: Data = Pairing.nonce(), proofToken: UInt32? = nil,
+                               mail: Mailbox? = nil) throws -> (Connection, InputAuth.Sealer) {
         var c: Connection?
         let connected = expectation(description: "channel")
         Connection.connect(host: "127.0.0.1", port: listener.port, interfaceName: nil, timeout: 2) { c = try? $0.get(); connected.fulfill() }
         wait(for: [connected], timeout: 3)
         let channel = try XCTUnwrap(c)
+        if let mail = mail { channel.onMessage = { mail.put($0) } }
         channel.start(queue: queue)
         let secret = Handover.secret(key: nil, token: try XCTUnwrap(w.handoverToken))
         let proof = InputAuth.channelProof(secret: secret, token: proofToken ?? w.channelToken, senderNonce: nonce)
@@ -577,6 +579,63 @@ final class ReceiverSessionTests: XCTestCase {
         XCTAssertTrue(display.read { display.cursors.isEmpty })
     }
 
+    private func clipboardChannel(_ on: Bool?) throws -> (Connection, InputAuth.Sealer, Mailbox) {
+        let replies = expectReply {
+            var hello = Hello(protocolVersion: AfterscreenProtocol.version, name: "PC", model: "PC", osVersion: "11")
+            hello.clipboard = on
+            client.send(try! JSONWire.message(.hello, hello))
+        }
+        let w = try JSONWire.decode(Welcome.self, from: try XCTUnwrap(replies.first).payload)
+        let mail = Mailbox()
+        let (channel, sealer) = try provenChannel(w, mail: mail)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        return (channel, sealer, mail)
+    }
+
+    func testClipboardSharingIsToldBothWaysDuringAConnection() throws {
+        var (channel, sealer, mail) = try clipboardChannel(false)
+        defer { channel.close(reason: "test end") }
+        // A sealed payload: the two bytes, then the counter and the tag
+        XCTAssertEqual(mail.payloads(.clipboard).map { $0.prefix(2) }, [Data([0, 0])], "told as the channel opens")
+        XCTAssertEqual(mail.payloads(.clipboard).first?.count, 22)
+        let second = mail.next([.clipboard], in: self) { session.shareClipboard(true) }
+        XCTAssertEqual(second.map { $0.payload.prefix(2) }, Data([0, 1]))
+
+        var copies = 0
+        session.onClipboard = { _ in copies += 1 }
+        XCTAssertFalse(session.senderSharesClipboard)
+        for on in [true, false] {
+            channel.send(Message(type: .clipboard, payload: sealer.seal(.clipboard, Data([0, on ? 1 : 0]))!))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertEqual(session.senderSharesClipboard, on)
+            let before = mail.payloads(.clipboard).count
+            session.sendClipboard(Data([1, 65]))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertEqual(mail.payloads(.clipboard).count - before, on ? 1 : 0, "a copy goes only while the sender is on")
+        }
+        XCTAssertEqual(copies, 0, "a state is not a copy")
+    }
+
+    func testASenderWithoutTheClipboardFieldIsToldNothing() throws {
+        let (channel, _, mail) = try clipboardChannel(nil)
+        defer { channel.close(reason: "test end") }
+        session.shareClipboard(true)
+        session.sendClipboard(Data([1, 65]))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertTrue(mail.payloads(.clipboard).isEmpty)
+    }
+
+    func testAnOlderSenderIsSentNothingUnderAWelcomeThatSaidOff() throws {
+        let (channel, _, mail) = try clipboardChannel(true)
+        defer { channel.close(reason: "test end") }
+        session.shareClipboard(true)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        let states = mail.payloads(.clipboard).count
+        session.sendClipboard(Data([1, 65]))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertEqual(mail.payloads(.clipboard).count, states)
+    }
+
     /// Messages a second test connection receives
     private final class Mailbox {
         private let lock = NSLock()
@@ -589,6 +648,11 @@ final class ReceiverSessionTests: XCTestCase {
             let w = wanted
             lock.unlock()
             if let w = w, w.types.contains(m.type) { w.done.fulfill() }
+        }
+
+        func payloads(_ type: MessageType) -> [Data] {
+            lock.lock(); defer { lock.unlock() }
+            return messages.filter { $0.type == type }.map { $0.payload }
         }
 
         /// The first of `types` arriving from now on

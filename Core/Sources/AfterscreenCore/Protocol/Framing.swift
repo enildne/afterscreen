@@ -62,6 +62,9 @@ public enum MessageType: UInt8, CaseIterable {
     /// Receiver to sender, on the main connection: `u8` 0 stop the picture (input only), 1 show it again
     /// The sender may refuse; it answers with `streamStop` or a new `config`
     case streamRequest = 0x2D
+    /// Clipboard text or image on the cursor channel, either way, signed as input is (see `ClipboardWire`)
+    /// Sent only to a peer whose hello or welcome has `clipboard`
+    case clipboard = 0x2E
     case probe = 0x30
     case probeResult = 0x31
     case ping = 0x40

@@ -62,7 +62,7 @@ All three senders (Mac, Windows, Linux) speak the same protocol (protocol 11) to
 - **인증**: 모든 입력 메시지에 서명합니다(HMAC-SHA256). 같은 네트워크의 다른 기기가 키를 보낼 수 없습니다.
 - **Windows 송신기**: 한국어 자판의 Shift+Space·Ctrl+Space 처리, 한/영·Caps Lock으로 Mac 입력 소스 전환, 휠 방향 설정, 눌린 수정키를 PC에 보이지 않게 가리기 등 Windows 쪽 사정을 따로 처리합니다. 자세한 내용과 한계는 [Sender_Windows/README.md](Sender_Windows/README.md#키보드마우스-공유)에 있습니다.
 - **Linux 송신기**: evdev로 키보드와 마우스를 잡고 uinput으로 되돌려 줍니다. Wayland에서는 포인터 위치를 알 수 없어 가장자리 모드가 없고 단축키와 클릭만 씁니다. 마우스 스크롤 방향 반전(기본 켜짐, Windows와 같은 부호), 눌린 수식키를 PC에 보이지 않게 가리기, Receiver 입력 받기, 화면 캡처 없이 입력만 공유하는 `--input-only`를 지원합니다. 자세한 내용과 한계는 [Sender_Linux/README.md](Sender_Linux/README.md#키보드와-마우스-공유)에 있습니다.
-- **한계**: 입력만 공유 중에는 Receiver에 "입력이 …에 있습니다" 알림이 뜨지 않습니다(Receiver가 스트림 화면 위에만 그립니다). 클립보드는 공유하지 않습니다.
+- **한계**: 입력만 공유 중에는 Receiver에 "입력이 …에 있습니다" 알림이 뜨지 않습니다(Receiver가 스트림 화면 위에만 그립니다). 입력 공유는 클립보드를 나누지 않습니다. 복사한 텍스트와 이미지는 Receiver와 Windows Sender 사이에서만 공유합니다. 양쪽에서 켜야 하고(켜고 끄면 연결 중에도 바로 적용), 페어링했거나 케이블로 연결한 경우만이며, 암호화하지 않습니다.
 
 다른 플랫폼의 송신기를 만들 때 따를 바이트 단위 규칙(메시지 형식, 서명, 키 매핑)은 [docs/input-sharing-protocol.md](docs/input-sharing-protocol.md)에 있습니다.
 
@@ -89,7 +89,7 @@ The sender's keyboard and mouse drive the receiver Mac, with no separate sharing
 - **Authentication**: every input message is signed (HMAC-SHA256), so another device on the network cannot send keys.
 - **Windows sender**: handles Korean layouts' Shift+Space and Ctrl+Space, switches the Mac's input source from the Hangul and Caps Lock keys, offers wheel direction settings, and hides modifier keys pressed while the Mac has input from the PC. Details and limits: [Sender_Windows/README.md](Sender_Windows/README.md#키보드마우스-공유).
 - **Linux sender**: grabs the keyboard and mouse through evdev and passes the rest back through uinput. A Wayland client cannot know the pointer's position, so there is no edge mode: hotkey and click only. It offers reversed scroll (on by default, the same signs as the Windows sender), playing the receiver's input, hides modifier keys pressed while the Mac has input from the PC, and `--input-only` to share input with no screen capture. Details and limits: [Sender_Linux/README.md](Sender_Linux/README.md#키보드와-마우스-공유).
-- **Limits**: during input only, the receiver shows no "input is on …" notice (it draws only over the stream's picture). The clipboard is not shared.
+- **Limits**: during input only, the receiver shows no "input is on …" notice (it draws only over the stream's picture). Input sharing does not share the clipboard; copied text and images are shared only between the receiver and a Windows sender: switched on at both ends (switching it applies at once, during a connection too), on a paired or cabled connection, not encrypted.
 
 Byte-level rules for senders on other platforms (message format, signing, key map): [docs/input-sharing-protocol.md](docs/input-sharing-protocol.md).
 

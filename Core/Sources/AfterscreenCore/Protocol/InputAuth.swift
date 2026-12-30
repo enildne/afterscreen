@@ -17,7 +17,7 @@ import Foundation
 ///
 /// Channel key `K` = HKDF-SHA256(ikm: S, salt: senderNonce, info: "afterscreen input v1", 32 bytes)
 ///
-/// Every inputEvent (0x2A) and inputControl (0x2B) on that channel ends with
+/// Every inputEvent (0x2A), inputControl (0x2B) and clipboard (0x2E) on that channel ends with
 ///   u32 seq, u8[16] tag
 ///   tag = first 16 bytes of HMAC-SHA256(key: K, u8 direction ‖ u8 messageType ‖ u32 seq ‖ payload)
 ///   direction: 0 sender → receiver, 1 receiver → sender; payload: the bytes before seq and tag

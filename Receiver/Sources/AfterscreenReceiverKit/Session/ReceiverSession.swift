@@ -158,6 +158,8 @@ public final class ReceiverSession {
     /// Main queue: the sender's keyboard and mouse, for a trusted sender to play
     public var onInputEvent: ((InputEvent) -> Void)?
     public var onInputControl: ((InputControl) -> Void)?
+    /// Main queue: the sender's clipboard, as `ClipboardWire` sent it
+    public var onClipboard: ((Data) -> Void)?
     /// Main queue: the sender shows another language
     public var onLanguage: ((Language) -> Void)?
     /// Session queue: last language the sender reported
@@ -246,6 +248,16 @@ public final class ReceiverSession {
         case pairing
     }
     private let hardware: Welcome
+    /// Whether the sender has clipboard sharing on and takes copies now: what its last state message said
+    /// Before one, its hello, but only under a welcome that said on: an older sender takes nothing otherwise
+    var senderSharesClipboard: Bool {
+        configLock.lock(); defer { configLock.unlock() }
+        return senderClipboard ?? (hardware.clipboard == true && currentPeer?.clipboard == true)
+    }
+    /// Under `configLock`
+    private var senderClipboard: Bool?
+    /// Session queue: this Mac's clipboard sharing, as last told
+    private var sharesClipboard = false
     private let auth: ReceiverAuth?
     /// Session queue: a hello waiting on its proof or pairing
     private var pendingHello: Hello?
@@ -291,6 +303,7 @@ public final class ReceiverSession {
         self.resumeWait = resumeWait
         self.staleAfter = staleAfter
         self.hardware = hardware
+        sharesClipboard = hardware.clipboard == true
         self.auth = auth
         self.display = display
         decodeQueue = display.decodeQueue
@@ -653,7 +666,7 @@ public final class ReceiverSession {
         case .switchover:
             switchOver()
         case .welcome, .probeResult, .pong, .stats, .keyRequest, .cursorChannel, .authOK, .paired, .pairWrong,
-             .handover, .handoverChallenge, .handoverProof, .handoverOK, .receiverOptions, .inputEvent, .inputControl, .streamRequest:
+             .handover, .handoverChallenge, .handoverProof, .handoverOK, .receiverOptions, .inputEvent, .inputControl, .streamRequest, .clipboard:
             break
         }
     }
@@ -718,6 +731,12 @@ public final class ReceiverSession {
             DispatchQueue.main.async { [weak self] in self?.onInputEvent?(event) }
         } else if m.type == .inputControl, let control = try? InputWire.decodeControl(payload) {
             DispatchQueue.main.async { [weak self] in self?.onInputControl?(control) }
+        } else if m.type == .clipboard, let on = ClipboardWire.decodeState(payload) {
+            configLock.lock()
+            senderClipboard = on
+            configLock.unlock()
+        } else if m.type == .clipboard {
+            DispatchQueue.main.async { [weak self] in self?.onClipboard?(payload) }
         }
     }
 
@@ -740,6 +759,16 @@ public final class ReceiverSession {
         }
     }
 
+    /// Any queue: to the sender on the cursor channel, signed; nothing while it is down
+    public func sendClipboard(_ payload: Data) {
+        queue.async { [weak self] in
+            // Asked here too: the sender may have switched off while the copy was read
+            guard let self = self, self.senderSharesClipboard, let channel = self.cursorChannel, self.cursorSealer != nil,
+                  let sealed = self.cursorSealer?.seal(.clipboard, payload) else { return }
+            channel.send(Message(type: .clipboard, payload: sealed))
+        }
+    }
+
     private func cursor(_ m: Message) {
         guard !gated else { return }
         if m.type == .cursorPos, let pos = try? CursorWire.parsePos(m.payload) {
@@ -759,7 +788,7 @@ public final class ReceiverSession {
             guard let self = self, let c = c else { return }
             if self.cursorChannel === c {
                 if m.type == .cursorPos || m.type == .cursorImage { self.cursor(m) }
-                if m.type == .inputEvent || m.type == .inputControl { self.input(m) }
+                if m.type == .inputEvent || m.type == .inputControl || m.type == .clipboard { self.input(m) }
                 if m.type == .audio { self.audio(m) }
                 if m.type == .volume { self.volume(m) }
                 return
@@ -837,6 +866,23 @@ public final class ReceiverSession {
         cursorChannel = c
         cursorOpener = proven.map { InputAuth.Opener(key: $0, direction: .senderToReceiver) }
         cursorSealer = proven.map { InputAuth.Sealer(key: $0, direction: .receiverToSender) }
+        tellClipboard()
+    }
+
+    /// Any queue: this Mac's setting; a change is told to the sender
+    func shareClipboard(_ on: Bool) {
+        queue.async { [weak self] in
+            guard let self = self, self.sharesClipboard != on else { return }
+            self.sharesClipboard = on
+            self.tellClipboard()
+        }
+    }
+
+    /// Session queue: to a sender whose hello showed it takes `clipboard` messages; again on every new channel
+    private func tellClipboard() {
+        guard currentPeer?.clipboard != nil, let channel = cursorChannel,
+              let sealed = cursorSealer?.seal(.clipboard, ClipboardWire.encodeState(sharesClipboard)) else { return }
+        channel.send(Message(type: .clipboard, payload: sealed))
     }
 
     /// Same admission as a session over that link

@@ -53,8 +53,19 @@ Input moves keys on the receiver, so every input message is signed; a stranger o
    - without one (a cable that needs no pairing): `S = SHA-256("afterscreen handover" ‖ token)`
 2. The sender opens the cursor channel with a `cursorChannel` message: `u32 channelToken` (from the welcome), `u8[16] senderNonce` (fresh random per channel), `u8[32] proof`, with `proof = HMAC-SHA256(key: S, "afterscreen cursor-channel" ‖ u32 channelToken ‖ senderNonce)`. The nonce and proof may be left out together (a sender that plays no input): the channel then carries cursor and sound only, and input on it is dropped. A proof that fails, or a nonce the receiver has seen in this session, is refused. A channel with a proof replaces one without.
 3. Channel key `K = HKDF-SHA256(ikm: S, salt: senderNonce, info: "afterscreen input v1", 32 bytes)`.
-4. Every `inputEvent` and `inputControl` payload on that channel ends with `u32 seq, u8[16] tag`, where `tag` is the first 16 bytes of `HMAC-SHA256(key: K, u8 direction ‖ u8 messageType ‖ u32 seq ‖ payload)`. `payload` is the bytes before `seq`; `direction` is 0 for sender to receiver and 1 for receiver to sender; `messageType` is 0x2A or 0x2B.
+4. Every `inputEvent` and `inputControl` payload on that channel ends with `u32 seq, u8[16] tag`, where `tag` is the first 16 bytes of `HMAC-SHA256(key: K, u8 direction ‖ u8 messageType ‖ u32 seq ‖ payload)`. `payload` is the bytes before `seq`; `direction` is 0 for sender to receiver and 1 for receiver to sender; `messageType` is 0x2A or 0x2B. `clipboard` (0x2E) is signed the same way.
 5. Each direction counts on its own, from 1; a message is accepted only when its tag is right and its `seq` is higher than the last one accepted (gaps are fine). A message that fails is dropped. A sender whose counter would pass 2^32 - 1 opens a new channel.
 6. After a handover or a resume the sender opens a new channel: a new nonce, so a new `K`, and both counters start from 1 again. Nothing signed for one channel verifies on another.
 
 Input is sent over the pairing key only when the receiver was paired; over a cable with no key it is signed with the token's secret, which never leaves the cable. This signs, it does not encrypt: key contents are readable on the wire.
+
+## Clipboard
+
+Message `clipboard` (0x2E) goes either way on the cursor channel, signed like an input message: the same channel key, the same sequence counter per direction, the message type in the tag. It is not encrypted.
+
+- Payload before the signature: `u8` kind, then the data. Kind 1 is text as UTF-8 with lines ending in LF, up to 1 MiB; kind 2 is a PNG file, up to 16 MiB and 64M pixels (the Windows sender takes up to 40M). Kind 0 is a state, not a copy: one byte, 1 when sharing is on at the side that sends it, 0 when off. Anything else is dropped. There is no splitting.
+- `Hello.clipboard` and `Welcome.clipboard` present say a side takes `clipboard` messages; their value is its setting as it connects, off by default. A change during the connection is told with kind 0. The receiver sends kind 0 only to a sender whose hello carried the field, when its setting changes and each time the cursor channel opens; a sender does the same towards a receiver.
+- A copy is sent only while both sides have sharing on. What the other end sends after a side switched off is dropped there. A receiver whose welcome said false sends copies only once the sender has sent a state: an older sender takes none on that connection.
+- Only what is copied while connected and switched on is sent, and what arrived from the other side is not sent back. On a Mac, what Universal Clipboard brings from the user's other devices counts as copied there.
+- Copies marked as secret (password managers) and copied files are not sent.
+- The receiver takes it from a paired or cabled sender only. The Windows sender is the first to use it.

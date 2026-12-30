@@ -175,6 +175,10 @@ private struct InputPermission: View {
             Text(L10n.t("The sender chooses how input switches in its settings. Without the permission, or with this off, the sender cannot share its keyboard and mouse. The sender's hotkey, a click on the stream window and Return… in its menu bring input back.",
                         "입력 전환 방식은 송신기 설정에서 고릅니다. 이 설정을 끄거나 권한이 없으면 송신기가 키보드·마우스를 공유할 수 없습니다. 송신기의 단축키, 스트림 창 클릭, 창 메뉴의 되돌리기로 입력이 송신기로 돌아갑니다."))
                 .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            Toggle(L10n.t("Share copied text and images with the sender", "복사한 텍스트와 이미지를 송신기와 공유"), isOn: $settings.shareClipboard)
+            Text(L10n.t("Both ways, with a paired or cabled sender that has it on too, including what your other Apple devices copy; what the sender copies can be pasted on them too. It is not encrypted on the way.",
+                        "양방향이며, 송신기에서도 켜야 하고 페어링했거나 케이블로 연결한 송신기만 됩니다. 다른 Apple 기기에서 복사한 것도 포함되고, 송신기에서 복사한 것은 그 기기들에도 붙여 넣을 수 있습니다. 전송 중에 암호화하지 않습니다."))
+                .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .onAppear(perform: refresh)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }

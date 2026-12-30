@@ -48,6 +48,7 @@ public final class ReceiverSettings: ObservableObject {
         static let displayName = "displayName"
         static let matchPanelMode = "matchPanelMode"
         static let allowInput = "allowInput"
+        static let shareClipboard = "shareClipboard"
         static let shareOwnInput = "shareOwnInput"
         static let reverseOwnWheel = "reverseOwnWheel"
         static let reverseOwnTrackpad = "reverseOwnTrackpad"
@@ -67,6 +68,11 @@ public final class ReceiverSettings: ObservableObject {
     /// A trusted sender may play its keyboard and mouse here; off until switched on
     @Published public var allowInput: Bool {
         didSet { defaults.set(allowInput, forKey: Key.allowInput) }
+    }
+
+    /// Text and images copied here go to a sender and the sender's comes here; off until switched on
+    @Published public var shareClipboard: Bool {
+        didSet { defaults.set(shareClipboard, forKey: Key.shareClipboard) }
     }
 
     /// This Mac's keyboard and mouse may go to a sender that accepts them; off until switched on
@@ -153,6 +159,7 @@ public final class ReceiverSettings: ObservableObject {
         display = defaults.string(forKey: Key.display).map { ChosenDisplay(key: $0, name: defaults.string(forKey: Key.displayName) ?? $0) }
         matchPanelMode = defaults.object(forKey: Key.matchPanelMode) as? Bool ?? true
         allowInput = defaults.bool(forKey: Key.allowInput)
+        shareClipboard = defaults.bool(forKey: Key.shareClipboard)
         shareOwnInput = defaults.bool(forKey: Key.shareOwnInput)
         reverseOwnWheel = defaults.bool(forKey: Key.reverseOwnWheel)
         reverseOwnTrackpad = defaults.bool(forKey: Key.reverseOwnTrackpad)

@@ -48,6 +48,8 @@ public struct Hello: Codable, Equatable {
     /// Accepts keyboard and mouse from the receiver (inputEvent sealed receiver → sender)
     /// Absent or false: older senders, and senders that only drive the receiver
     public var remoteInput: Bool?
+    /// Present: takes `clipboard` messages, state ones too; true: sharing is on at the sender as it connects
+    public var clipboard: Bool?
 
     public init(protocolVersion: Int, name: String, model: String, osVersion: String, senderID: String? = nil, nonce: Data? = nil,
                 paired: Bool? = nil, repair: Bool? = nil, readsOptions: Bool? = nil, remoteInput: Bool? = nil) {
@@ -155,6 +157,8 @@ public struct Welcome: Codable, Equatable {
     /// Takes `streamStop`: the stream ends and the session goes on as input only
     /// Absent from older receivers: the sender keeps the stream
     public var streamPause: Bool?
+    /// Takes `clipboard` messages; true: sharing is on at the receiver as the session starts, later changes come as state messages
+    public var clipboard: Bool?
 
     public init(protocolVersion: Int, name: String, modelID: String, marketingName: String, osVersion: String,
                 gpuNames: [String], panelPixels: PixelSize, panelPoints: PixelSize,

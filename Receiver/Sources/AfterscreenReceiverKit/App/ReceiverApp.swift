@@ -228,6 +228,39 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
     private var pointerAway = false { didSet { if pointerAway != oldValue { updatePointer() } } }
     private var mouseMonitors: [Any] = []
 
+    private let clipboard = ClipboardSync()
+    private var clipboardTimer: Timer?
+    /// All pasteboard work: fetching another device's copy can take a while, and input runs on the main queue
+    private let clipboardQueue = DispatchQueue(label: "afterscreen.clipboard")
+    /// A read is under way: no more queue up behind it
+    private var clipboardBusy = false
+
+    /// macOS tells no one of a copy: the pasteboard is asked. With no one to send to only its change count is read,
+    /// so that switching sharing on does not send what was copied before
+    private func watchClipboard() {
+        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            // Told here, so switching it applies to the connections there are
+            self.activeLanes.forEach { $0.session?.shareClipboard(self.settings.shareClipboard) }
+            guard !self.clipboardBusy else { return }
+            let targets = !self.settings.shareClipboard ? [] : self.activeLanes.compactMap { lane in
+                lane.session.flatMap { $0.trusted && $0.senderSharesClipboard ? $0 : nil }
+            }
+            self.clipboardBusy = true
+            self.clipboardQueue.async {
+                let payload = self.clipboard.poll(wanted: !targets.isEmpty)
+                DispatchQueue.main.async {
+                    self.clipboardBusy = false
+                    // The read can take seconds: switched off or moved to an untrusted link since, nothing goes
+                    guard let payload = payload, self.settings.shareClipboard else { return }
+                    targets.filter { $0.trusted && $0.senderSharesClipboard }.forEach { $0.sendClipboard(payload) }
+                }
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        clipboardTimer = t
+    }
+
     private func watchOwnMouse() {
         let moved: (NSEvent) -> Void = { [weak self] event in
             guard let self = self, self.pointerAway, abs(event.deltaX) + abs(event.deltaY) > 2 else { return }
@@ -294,6 +327,7 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
         let first = makeLane()
         if let gpu = first?.screen.gpuName { FileHandle.standardError.write(Data("[receiver] Drawing on \(gpu)\n".utf8)) }
         if let peak = first?.screen.panelPeakNits { FileHandle.standardError.write(Data("[receiver] Panel peak \(Int(peak.rounded())) nits\n".utf8)) }
+        watchClipboard()
         // Edits here or from the sender; one report per burst
         settings.objectWillChange.debounce(for: .milliseconds(50), scheduler: DispatchQueue.main)
             .sink { [weak self] _ in self?.sendOptions() }
@@ -450,6 +484,7 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
         }
         hardware.inputInjection = settings.allowInput && InputPlayPermission.granted
         hardware.streamPause = true
+        hardware.clipboard = settings.shareClipboard
         return hardware
     }
 
@@ -648,6 +683,14 @@ public final class ReceiverAppDelegate: NSObject, NSApplicationDelegate, NSMenuD
             self?.applyRemote(change, from: session)
         }
         input.sendControl = { [weak session] in session?.sendInput($0) }
+        session.onClipboard = { [weak self, weak session] payload in
+            guard let self = self, self.settings.shareClipboard, session?.trusted == true else { return }
+            self.clipboardQueue.async {
+                // A read ahead of this one can take seconds: asked again when its turn comes
+                guard DispatchQueue.main.sync(execute: { self.settings.shareClipboard && session?.trusted == true }) else { return }
+                self.clipboard.receive(payload)
+            }
+        }
         session.onInputEvent = { [weak self, weak lane] event in
             guard let self = self, let lane = lane else { return }
             // While playing on this Mac: ⌥Z returns to the sender that brought input here
